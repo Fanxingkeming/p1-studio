@@ -516,7 +516,10 @@ const PAIR_WINDOW_MS = 26000;
 //   0 = nothing bonded   1 = window open, counting down
 //   2 = bonded           3 = bonded and idle (the state before a re-pair)
 const PAIR_LABEL = {
-  0: '空闲（没有配对）',
+  // Measured: this receiver answers 0x06 with `00 00` whether or not a mouse is
+  // bonded (it read `00 00` while the mouse was online). So 0 does not mean
+  // "nothing bonded" — say what we actually know.
+  0: '未知（0x06 回 0，本机型不区分）',
   1: '配对中',
   2: '已配对',
   3: '已配对',

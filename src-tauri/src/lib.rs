@@ -999,10 +999,12 @@ pub struct PairPoll {
     ///  * `01 17` — window open, 23 s left, counting down
     ///  * `02 00` — bonded, mouse back on the link
     ///  * `03 00` — bonded and idle (what it reports before a re-pair)
-    pub state: u8,
+    /// `None` when the receiver did not answer at all — which is not the same
+    /// as `Some(0)` ("nothing bonded"), and must not be shown as such.
+    pub state: Option<u8>,
     /// Seconds the receiver itself says are left in the window. It is the one
     /// honest clock in this process, so the UI counts with it.
-    pub left: u8,
+    pub left: Option<u8>,
     /// Whether the mouse currently answers the receiver at all. This is the
     /// fallback signal: if the receiver never reports a bond but the mouse
     /// starts answering again, the bond was made and the receiver stayed quiet.
@@ -1043,10 +1045,13 @@ static LAST_MID: AtomicU8 = AtomicU8::new(0);
 #[tauri::command(async)]
 fn pair_poll() -> Result<PairPoll, String> {
     with_link_poll(|link| {
+        // No reply stays `None` end to end. Collapsing it to 0 is how the UI
+        // once reported "空闲（没有配对）" for a receiver that simply did not
+        // answer — a wrong answer that reads like a valid one.
         let raw = link.pair_state_raw().unwrap_or_default();
         Ok(PairPoll {
-            state: raw.first().copied().unwrap_or(0),
-            left: raw.get(1).copied().unwrap_or(0),
+            state: raw.first().copied(),
+            left: raw.get(1).copied(),
             online: link.mouse_online(),
         })
     })
