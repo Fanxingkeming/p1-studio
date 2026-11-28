@@ -42,9 +42,36 @@ static LAST_RECONNECT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 const RECONNECT_FLOOR: Duration = Duration::from_secs(2);
 
+/// Marker for "someone else is using the device right now". Callers that poll
+/// use it to answer from cache instead of queueing.
+const BUSY: &str = "__device_busy__";
+
 fn with_link<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
     with_link_inner(f, true)
 }
+
+/// Try the device without waiting for it.
+///
+/// The 600 ms status tick used to block on `LINK` for as long as a write took
+/// (3–5 s for `apply`), which queued one thread per tick. A poll has nothing
+/// useful to do with a busy device, so it gets `BUSY` immediately.
+fn with_link_try<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = match LINK.try_lock() {
+        Ok(g) => g,
+        Err(_) => return Err(BUSY.to_string()),
+    };
+    if guard.is_none() {
+        *guard = Some(Link::connect()?);
+    }
+    match guard.as_ref() {
+        Some(link) => f(link),
+        None => Err("no device handle".to_string()),
+    }
+}
+
+/// Last state a poll actually read, so a busy tick can report it instead of
+/// blinking the panel to "offline".
+static LAST_STATUS: Mutex<Option<Status>> = Mutex::new(None);
 
 /// Same as `with_link` but keeps the cached handle when the call fails.
 ///
@@ -353,6 +380,9 @@ pub struct FirmwareImage {
     /// The vendor engine upgrades a Main/Slave pair from one file, so a single
     /// "size" only ever tells half the story.
     pub images: Vec<FwImageDescriptor>,
+    /// True when the chain was longer than the walk limit, so `images` is a
+    /// prefix rather than the whole package.
+    pub images_truncated: bool,
     /// Does this image match the device that is currently connected?
     pub compatible: bool,
     /// Plain-language reason when it does not. Flashing an image meant for
@@ -467,7 +497,13 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     //   headCRC == (0x55555555 - sum(bytes[8 .. headLength-1])) & 0xffffffff
     // The vendor engine (HIDUsb!FUN_1000dee0) also rejects headLength > 0x2000.
     // Verified against F1ProMax-V1.12.bin: 0x555526DE == 0x55555555 - 0x2E77.
-    let crc_expected: Option<u32> = if (8..=0x2000).contains(&header_length) {
+    // Guard before slicing: `header_length` may legitimately be up to 8192
+    // while the caller only sent a prefix of the file. Slicing past the end
+    // would panic, and this build is `panic = "abort"` — it would take the
+    // process down instead of reporting a bad package.
+    let header_readable = (8..=0x2000).contains(&header_length)
+        && (header_length as usize) <= bytes.len();
+    let crc_expected: Option<u32> = if header_readable {
         let body = &bytes[8..header_length as usize];
         let sum = body
             .iter()
@@ -519,8 +555,13 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
                 Some(expect) => format!(
                     "不适用：固件头校验不符（文件内 0x{head_crc:08x}，按头部内容应为 0x{expect:08x}）。                     文件可能被截断或改坏，官方升级引擎同样会拒绝。"
                 ),
-                None => format!(
+                None if !(8..=0x2000).contains(&header_length) => format!(
                     "不适用：固件头长度字段是 {header_length}，不在 8..=8192 范围内，无法校验。"
+                ),
+                None => format!(
+                    "不适用：头部声明 {header_length} 字节，但只读到 {} 字节，无法校验。
+                     界面只发送文件开头的 8 KiB；若这个数字接近它，说明头部本身超出了预期大小。",
+                    bytes.len()
                 ),
             },
         )
@@ -560,7 +601,11 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     // corrupt chain cannot spin.
     let mut images = Vec::new();
     let mut offset = 0usize;
+    let mut images_truncated = false;
     for index in 1..=4 {
+        if index == 4 {
+            images_truncated = u32_at(offset + 12) != 0;
+        }
         let h = match bytes.get(offset..) {
             Some(rest) if rest.len() >= MIN_HEADER => rest,
             _ => break,
@@ -590,6 +635,7 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
 
     Ok(FirmwareImage {
         images,
+        images_truncated,
         file_name: name,
         file_size: size as usize,
         version: version_text,
@@ -827,7 +873,7 @@ fn format_release(release: u16) -> Option<String> {
 /// an unresponsive mouse feel like a hung app.
 #[tauri::command(async)]
 fn status(full: Option<bool>) -> Status {
-    with_link_poll(|link| {
+    let read = with_link_try(|link| {
         let full = full.unwrap_or(true);
         // One 10-byte read carries the active stage (byte 4) and the rate byte.
         // One attempt during a poll: a silent device pays the 470 ms timeout
@@ -857,8 +903,22 @@ fn status(full: Option<bool>) -> Status {
             dpi,
             rate_byte: block.as_ref().map(|b| b[0]),
         })
-    })
-    .unwrap_or_default()
+    });
+    match read {
+        Ok(state) => {
+            if let Ok(mut last) = LAST_STATUS.lock() {
+                *last = Some(state.clone());
+            }
+            state
+        }
+        // Busy is not offline: keep showing what the last real poll saw.
+        Err(e) if e == BUSY => LAST_STATUS
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default(),
+        Err(_) => Status::default(),
+    }
 }
 
 /// What the receiver tells us about the current link.
@@ -2871,6 +2931,21 @@ mod firmware_header_tests {
         assert_eq!(img.images[0].device_type, 210);
         assert_eq!(img.images[1].device_type, 211);
         assert_eq!(img.images[1].offset, 0x3000);
+    }
+
+    #[test]
+    fn a_truncated_header_does_not_panic() {
+        // The UI sends the first 8 KiB; an image claiming a longer header used
+        // to slice out of bounds here and abort the whole process.
+        let mut h = build_header(2048, 210, 0);
+        h.truncate(1024);
+        let img = parse_image("short.bin".into(), 4096, &h).unwrap();
+        assert!(!img.compatible);
+        assert!(
+            img.compatibility.contains("只读到"),
+            "应提示头部未读全，实际: {}",
+            img.compatibility
+        );
     }
 
     #[test]

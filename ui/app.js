@@ -1436,8 +1436,10 @@ async function inspectFirmware(file) {
   box.innerHTML = '<p class="note">正在解析…</p>';
   try {
     // Only the header is needed, and the WebView will not tell us the file's
-    // real path — so read the first kilobyte and send the bytes themselves.
-    const slice = await file.slice(0, 1024).arrayBuffer();
+    // real path — so read the bytes themselves. 8 KiB, not 1 KiB: the header
+    // checksum covers bytes 8..headLength-1 and headLength can reach 8192, so
+    // a 1 KiB slice made the check impossible (and used to crash on it).
+    const slice = await file.slice(0, 8192).arrayBuffer();
     const img = await invoke('parse_firmware', {
       name: file.name,
       size: file.size,
@@ -1454,9 +1456,13 @@ async function inspectFirmware(file) {
       ['产品名', img.productName || '—'],
       ['传感器', img.sensorName || '—'],
       ['头部 CRC / 长度', `0x${img.headCrc.toString(16)} / ${img.headerLength}`],
-      ['包含镜像', (img.images && img.images.length > 1)
-        ? img.images.map((im) => `#${im.index} ${im.deviceTypeLabel} ${im.icName || '?'} ${im.firmwareLength} 字节`).join(' ｜ ')
-        : '1 份'],
+      ['包含镜像', (() => {
+        const list = img.images || [];
+        const head = list.length > 1
+          ? list.map((im) => `#${im.index} ${im.deviceTypeLabel} ${im.icName || '?'} ${im.firmwareLength} 字节`).join(' ｜ ')
+          : '1 份';
+        return img.imagesTruncated ? `${head}（已达解析上限 4 份，后面可能还有）` : head;
+      })()],
       ['bootloader 输入端点', img.bootInputEndpoint || '—'],
       ['bootloader 输出端点', img.bootOutputEndpoint || '—'],
       ['进入升级命令', img.resetToUpdateModeCmd || '—'],
