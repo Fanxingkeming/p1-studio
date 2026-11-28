@@ -532,6 +532,7 @@ const isMissingDevice = (message) =>
 
 async function markOffline(reason) {
   state.online = false;
+  offlineSince = Date.now();
   $('conn-dot').className = 'dot off';
   $('conn-text').textContent = '未连接';
   // Nothing to write to while the link is down.
@@ -633,8 +634,21 @@ async function redetect() {
 // mouse look like a hung program.
 let pollBusy = false;
 let pollCount = 0;
+// Wake-up diagnostics. The log records when the link dropped, which call found
+// it again, and the gap in milliseconds — so the poke path can be verified from
+// the panel itself instead of by watching a stopwatch.
+let offlineSince = 0;
+let lastPoke = 0;
+let pokeSeq = 0;
 
-async function pollStatus() {
+/** Pure 1-second verdict for the wake-up log; covered by tests/poke-verdict.test.js. */
+function pokeVerdict(pokeMs) {
+  if (pokeMs == null) return '由定时轮询恢复，本次没有输入探测';
+  if (!Number.isFinite(pokeMs) || pokeMs < 0) return '输入耗时无效，需继续排查';
+  return pokeMs <= 1000 ? '输入路径通：1 秒内恢复' : '输入路径未达 1 秒目标，需继续排查';
+}
+
+async function pollStatus(origin = '定时') {
   // During pairing the receiver is busy negotiating; polling it for a status
   // snapshot would steal the very replies the pairing window is waiting for.
   if (pollBusy || state.pairing) return;
@@ -648,12 +662,21 @@ async function pollStatus() {
       // slow cadence instead of paying two more fast rounds first.
       state.missed = Math.max((state.missed || 0) + 1, 3);
       if (state.online) await markOffline(WAKE_HINT);
+      if (origin === '输入') logLine(`输入探测 #${pokeSeq}：设备仍未应答`);
       return;
     }
     state.missed = 0;
     if (!state.online) {
       // Came back: re-read everything so the panel is not showing stale values.
+      const offlineMs = offlineSince ? Date.now() - offlineSince : 0;
+      const pokeMs = origin === '输入' && lastPoke ? Date.now() - lastPoke : null;
+      logLine(
+        `链路恢复：由${origin}探测找到，距断开 ${offlineMs} ms` +
+          (pokeMs == null ? '' : `，距输入 ${pokeMs} ms`) +
+          ` — ${pokeVerdict(pokeMs)}`,
+      );
       state.online = true;
+      offlineSince = 0;
       banner('');
       await loadDevice();
       await loadConfig();
@@ -701,13 +724,20 @@ function schedulePoll() {
  * any pointer or key activity (the user just touched the mouse, or is about to)
  * nudges one poll immediately. Throttled, because pointermove is chatty.
  */
-let lastPoke = 0;
 function pokePoll() {
   if (state.online || state.pairing) return;
   const now = Date.now();
   if (now - lastPoke < 800) return;
   lastPoke = now;
-  void pollStatus();
+  pokeSeq += 1;
+  // The log is the proof: it records that input fired and pollStatus logs what
+  // that exact read found. No stopwatch and no user observation needed.
+  if (pollBusy) {
+    logLine(`输入 #${pokeSeq}：已有读取在进行，本次不重复发起`);
+    return;
+  }
+  logLine(`输入 #${pokeSeq}：立即读取设备`);
+  void pollStatus('输入');
 }
 window.addEventListener('pointermove', pokePoll, { passive: true });
 window.addEventListener('keydown', pokePoll, { passive: true });
