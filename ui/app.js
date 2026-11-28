@@ -20,7 +20,6 @@ const PAGE_META = {
   dpi: ['DPI', '档位数值与当前档位'],
   buttons: ['按键', '六个物理键的功能分配'],
   performance: ['性能', '防抖、修正与传感器选项'],
-  power: ['省电', '自动休眠与传感器模式'],
   connection: ['连接', '2.4G 重新配对与蓝牙连接'],
   firmware: ['固件', '当前版本、固件包校验与升级通道'],
   diagnostics: ['诊断', '原始配置块与运行日志'],
@@ -182,11 +181,6 @@ async function wakeAndReload() {
   await loadConfig();
 }
 
-const sleepLabel = (stored, unitSeconds = 10) => {
-  const seconds = stored * unitSeconds;
-  return seconds < 60 ? `${seconds} 秒` : `${Math.round(seconds / 60)} 分钟`;
-};
-
 const rateLabel = (byte) => {
   if (byte === null || byte === undefined) return '—';
   const known = REPORT_RATE[byte];
@@ -195,7 +189,7 @@ const rateLabel = (byte) => {
 
 // ── draft bookkeeping ───────────────────────────────────────────────────
 
-const EDITABLE = ['dpiStages', 'stageCount', 'activeStage', 'debounce', 'sleepTimeout', 'sensorMode', 'motionSync', 'rippleControl', 'angleSnapping', 'lod', 'dpiLightMode', 'dpiLightBrightness', 'dpiLightSpeed'];
+const EDITABLE = ['dpiStages', 'stageCount', 'activeStage', 'debounce', 'sensorMode', 'motionSync', 'rippleControl', 'angleSnapping', 'lod', 'dpiLightMode', 'dpiLightBrightness', 'dpiLightSpeed'];
 /// How many DPI stages are stored on the device; the record count at 0x0080
 /// decides how many of them the DPI button actually cycles through.
 const MAX_STAGES = 8;
@@ -256,22 +250,6 @@ function edit(key, value) {
     state.draft.activeStage = effectiveStage();
   }
   refreshApplyButton();
-}
-
-/**
- * A device that reports a sleep value outside the table (this one reports 0)
- * would leave the select blank, which reads as a broken control. Runs at render
- * time, because at boot the snapshot has not been read yet.
- */
-function ensureSleepOption(value) {
-  const sel = $('in-sleep');
-  if (value == null) return;
-  if (Array.from(sel.options).some((o) => o.value === String(value))) return;
-  const unit = state.caps?.sleepUnitSeconds ?? 10;
-  const opt = document.createElement('option');
-  opt.value = String(value);
-  opt.textContent = `未知档位（设备报 ${value}，约 ${value * unit} 秒）`;
-  sel.prepend(opt);
 }
 
 const effectiveStages = () => state.draft.dpiStages ?? state.snapshot?.dpiStages ?? [];
@@ -778,7 +756,7 @@ function renderAll() {
   renderDpi();
   renderButtons();
   renderPerformance();
-  renderPower();
+  renderSensorMode();
   refreshApplyButton();
 }
 
@@ -787,9 +765,6 @@ function renderOverview() {
   const draft = { ...s, ...state.draft };
   if (!s) return;
   $('kv-debounce').textContent = `${draft.debounce ?? '—'} ms`;
-  // The 0x00AD write does not survive on this firmware (see the 省电 page note),
-  // so the value is reported as read but never as a promise.
-  $('kv-sleep').textContent = `闲置 ${sleepLabel(draft.sleepTimeout ?? 0)} 后（未验证）`;
   $('kv-motion').textContent = draft.motionSync ? '开' : '关';
   $('kv-ripple').textContent = draft.rippleControl ? '开' : '关';
 }
@@ -1922,11 +1897,9 @@ async function applyReportRate() {
   }
 }
 
-function renderPower() {
+function renderSensorMode() {
   if (!state.snapshot) return;
   const draft = { ...state.snapshot, ...state.draft };
-  ensureSleepOption(draft.sleepTimeout);
-  $('in-sleep').value = String(draft.sleepTimeout ?? 6);
   $('in-mode').value = String(draft.sensorMode ?? 0);
 }
 
@@ -2153,10 +2126,6 @@ async function boot() {
 
   $('btn-keys-apply').addEventListener('click', () => void applyKeyDraft());
   $('btn-keys-default').addEventListener('click', () => void resetKeyDefaults());
-  $('in-sleep').addEventListener('change', () => {
-    edit('sleepTimeout', Number($('in-sleep').value));
-    renderOverview();
-  });
   $('in-mode').addEventListener('change', () => {
     edit('sensorMode', Number($('in-mode').value));
   });
@@ -2173,19 +2142,6 @@ async function boot() {
   $('in-mode').innerHTML = modes
     .map((m) => `<option value="${m.value}">${m.value} · ${m.label}</option>`)
     .join('');
-
-  const options = state.caps?.sleepTimeout ?? [3, 6, 12, 18, 30, 60, 90, 120, 180];
-  const unit = state.caps?.sleepUnitSeconds ?? 10;
-  const rows = options.map((v) => `<option value="${v}">${sleepLabel(v, unit)}</option>`);
-  // A device that reports a value outside the table (this one reports 0) would
-  // otherwise leave the select blank, which reads as a broken control.
-  const stored = state.draft?.sleepTimeout ?? state.snapshot?.sleepTimeout;
-  if (stored != null && !options.includes(stored)) {
-    rows.unshift(
-      `<option value="${stored}">未知档位（设备报 ${stored}${unit ? `，约 ${stored * unit} 秒` : ''}）</option>`,
-    );
-  }
-  $('in-sleep').innerHTML = rows.join('');
 
   // The window must be usable even when there is nothing to talk to. So boot
   // does the cheap probes first and only pays for the 192-byte configuration
