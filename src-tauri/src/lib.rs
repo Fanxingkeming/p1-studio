@@ -1817,6 +1817,9 @@ fn save_settings(app: tauri::AppHandle, theme: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn capabilities() -> serde_json::Value {
     serde_json::json!({
+        // No sleep timeout here on purpose: the vendor app exposes none, and the
+        // 0x00AD write never survived a re-read on this firmware (see README).
+        // Re-adding it means re-adding the UI and re-testing the write.
         "sensorModes": [
             { "value": 0, "label": "基本" },
             { "value": 1, "label": "竞技固件" },

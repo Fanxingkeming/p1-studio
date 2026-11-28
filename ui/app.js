@@ -695,6 +695,23 @@ function schedulePoll() {
   }, delay);
 }
 
+/**
+ * While the link is down the poll slows to ~5 s. That keeps a sleeping mouse
+ * from being hammered, but it would also make a wake-up feel like a hang — so
+ * any pointer or key activity (the user just touched the mouse, or is about to)
+ * nudges one poll immediately. Throttled, because pointermove is chatty.
+ */
+let lastPoke = 0;
+function pokePoll() {
+  if (state.online || state.pairing) return;
+  const now = Date.now();
+  if (now - lastPoke < 800) return;
+  lastPoke = now;
+  void pollStatus();
+}
+window.addEventListener('pointermove', pokePoll, { passive: true });
+window.addEventListener('keydown', pokePoll, { passive: true });
+
 function renderStatus(s) {
   // `status` returns the full Battery struct { level, charging, millivolts };
   // older builds sent a bare number, so both shapes are accepted here.
