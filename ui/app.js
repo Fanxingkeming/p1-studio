@@ -416,7 +416,11 @@ function renderConnection() {
   $('kv-online').textContent = c.online ? '在线' : '无响应';
   $('kv-cid').textContent = c.cid === null || c.cid === undefined ? '—' : `0x${c.cid.toString(16)}`;
   $('kv-mid').textContent = c.mid === null || c.mid === undefined ? '—' : `0x${c.mid.toString(16)}`;
-  $('kv-pair').textContent = PAIR_LABEL[c.pairState] ?? `状态 ${c.pairState}`;
+  // null means the receiver never answered, which is not the same as
+  // "nothing bonded" — say 未知 instead of inventing state 0.
+  $('kv-pair').textContent = c.pairState == null
+    ? '未知（接收器未应答）'
+    : (PAIR_LABEL[c.pairState] ?? `状态 ${c.pairState}`);
   $('kv-pid').textContent = `0x${c.productId.toString(16)}`;
 
   const badge = $('conn-badge');
@@ -1450,6 +1454,9 @@ async function inspectFirmware(file) {
       ['产品名', img.productName || '—'],
       ['传感器', img.sensorName || '—'],
       ['头部 CRC / 长度', `0x${img.headCrc.toString(16)} / ${img.headerLength}`],
+      ['包含镜像', (img.images && img.images.length > 1)
+        ? img.images.map((im) => `#${im.index} ${im.deviceTypeLabel} ${im.icName || '?'} ${im.firmwareLength} 字节`).join(' ｜ ')
+        : '1 份'],
       ['bootloader 输入端点', img.bootInputEndpoint || '—'],
       ['bootloader 输出端点', img.bootOutputEndpoint || '—'],
       ['进入升级命令', img.resetToUpdateModeCmd || '—'],

@@ -213,7 +213,7 @@ pub struct BlockDump {
 
 // ── commands ─────────────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn device_info() -> Result<DeviceInfo, String> {
     with_link(|link| {
         // One version comes over the wire, the other from the USB descriptor:
@@ -349,11 +349,31 @@ pub struct FirmwareImage {
     pub reset_to_update_mode_cmd: String,
     pub prepare_download_cmd: String,
     pub data_download_cmd: String,
+    /// Every image chained through `nextFileAddress`, starting with the first.
+    /// The vendor engine upgrades a Main/Slave pair from one file, so a single
+    /// "size" only ever tells half the story.
+    pub images: Vec<FwImageDescriptor>,
     /// Does this image match the device that is currently connected?
     pub compatible: bool,
     /// Plain-language reason when it does not. Flashing an image meant for
     /// another IC is the classic way to brick one of these.
     pub compatibility: String,
+}
+
+/// One image inside an upgrade container.
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FwImageDescriptor {
+    /// 1-based position in the chain.
+    pub index: usize,
+    pub device_type: u8,
+    pub device_type_label: &'static str,
+    pub cid: u8,
+    pub mid: u8,
+    pub ic_name: String,
+    pub firmware_length: usize,
+    /// Offset of this header inside the file.
+    pub offset: usize,
 }
 
 /// Read a NUL-padded fixed string out of the header.
@@ -443,6 +463,21 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     // 2, but the one image family we could actually measure — Pulsar, built by
     // the same ODM toolchain — carries 210 and 211 instead. There is no
     // Metaphyuni image to settle which encoding this product uses.
+    // headCRC is a checksum over the header body, not a magic constant:
+    //   headCRC == (0x55555555 - sum(bytes[8 .. headLength-1])) & 0xffffffff
+    // The vendor engine (HIDUsb!FUN_1000dee0) also rejects headLength > 0x2000.
+    // Verified against F1ProMax-V1.12.bin: 0x555526DE == 0x55555555 - 0x2E77.
+    let crc_expected: Option<u32> = if (8..=0x2000).contains(&header_length) {
+        let body = &bytes[8..header_length as usize];
+        let sum = body
+            .iter()
+            .fold(0u32, |acc, b| acc.wrapping_add(*b as u32));
+        Some(0x5555_5555u32.wrapping_sub(sum))
+    } else {
+        None
+    };
+    let crc_ok = crc_expected == Some(head_crc);
+
     let device_type_label = match device_type {
         1 | 210 => "鼠标",
         2 | 211 => "接收器",
@@ -477,7 +512,19 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     let cid_ok = !ids_known || cid == seen_cid;
     let mid_ok = !ids_known || mid == seen_mid;
 
-    let (compatible, compatibility) = if !ic_ok {
+    let (compatible, compatibility) = if !crc_ok {
+        (
+            false,
+            match crc_expected {
+                Some(expect) => format!(
+                    "不适用：固件头校验不符（文件内 0x{head_crc:08x}，按头部内容应为 0x{expect:08x}）。                     文件可能被截断或改坏，官方升级引擎同样会拒绝。"
+                ),
+                None => format!(
+                    "不适用：固件头长度字段是 {header_length}，不在 8..=8192 范围内，无法校验。"
+                ),
+            },
+        )
+    } else if !ic_ok {
         (
             false,
             format!(
@@ -508,7 +555,41 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
         )
     };
 
+    // Walk the chain the vendor engine walks: `nextFileAddress` is a byte
+    // offset to the next header, relative to the current one. Cap the walk so a
+    // corrupt chain cannot spin.
+    let mut images = Vec::new();
+    let mut offset = 0usize;
+    for index in 1..=4 {
+        let h = match bytes.get(offset..) {
+            Some(rest) if rest.len() >= MIN_HEADER => rest,
+            _ => break,
+        };
+        let d_type = h[20];
+        let d_len = u32::from_le_bytes([h[8], h[9], h[10], h[11]]) as usize;
+        images.push(FwImageDescriptor {
+            index,
+            device_type: d_type,
+            device_type_label: match d_type {
+                1 | 210 => "鼠标",
+                2 | 211 => "接收器",
+                _ => "未知类型",
+            },
+            cid: h[21],
+            mid: h[22],
+            ic_name: header_str(h, 23 + 64..23 + 128),
+            firmware_length: d_len,
+            offset,
+        });
+        let next = u32_at(offset + 12) as usize;
+        if next == 0 || offset + next + MIN_HEADER > bytes.len() {
+            break;
+        }
+        offset += next;
+    }
+
     Ok(FirmwareImage {
+        images,
         file_name: name,
         file_size: size as usize,
         version: version_text,
@@ -536,7 +617,7 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
 /// shorter cannot be a firmware image.
 const MIN_HEADER: usize = 23 + 11 * 64;
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parse_firmware(name: String, size: u64, header: Vec<u8>) -> Result<FirmwareImage, String> {
     parse_image(name, size, &header)
 }
@@ -654,7 +735,7 @@ fn verify_image(bytes: &[u8]) -> Result<FirmwareImage, String> {
 
 /// Ask the vendor engine which boot devices match this image. Read-only:
 /// the DLL parses the header and lists devices, nothing is written.
-#[tauri::command]
+#[tauri::command(async)]
 fn firmware_probe(bytes: Vec<u8>) -> Result<FwProbe, String> {
     verify_image(&bytes)?;
     let dir = stage_upgrade_env()?;
@@ -701,7 +782,7 @@ fn firmware_probe(bytes: Vec<u8>) -> Result<FwProbe, String> {
 /// Flash a verified image. Streams each helper line as a `fw-event` payload
 /// (already parsed JSON) so the UI can show live progress. The heavy lifting,
 /// including entering boot mode, is inside the vendor DLL.
-#[tauri::command]
+#[tauri::command(async)]
 fn firmware_flash(
     window: tauri::Window,
     bytes: Vec<u8>,
@@ -744,7 +825,7 @@ fn format_release(release: u16) -> Option<String> {
 /// `full` asks for the battery too. The 600 ms poll passes `false`: the battery
 /// costs an extra command round trip, and paying it on every tick is what made
 /// an unresponsive mouse feel like a hung app.
-#[tauri::command]
+#[tauri::command(async)]
 fn status(full: Option<bool>) -> Status {
     with_link_poll(|link| {
         let full = full.unwrap_or(true);
@@ -801,12 +882,12 @@ pub struct Connection {
 /// in Bluetooth mode the mouse is a HID-over-GATT device of its own, so the
 /// scan runs independently — and it is the only way to see the mouse at all
 /// while the bottom switch is on the Bluetooth position.
-#[tauri::command]
+#[tauri::command(async)]
 fn bluetooth() -> Result<Vec<ble::BleDevice>, String> {
     ble::scan()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn connection() -> Result<Connection, String> {
     with_link(|link| {
         let ids = link.identity();
@@ -875,7 +956,7 @@ pub struct PairPoll {
 /// three seconds, then a handshake — so it could only ever answer "no".
 /// The window is opened here and closed by time on the UI side, which polls
 /// `pair_poll` while it stays open.
-#[tauri::command]
+#[tauri::command(async)]
 fn pair_begin() -> Result<PairStart, String> {
     with_link(|link| {
         let ids = link.identity();
@@ -899,7 +980,7 @@ static LAST_MID: AtomicU8 = AtomicU8::new(0);
 /// asking the mouse whether it is there is the independent second tell. The UI
 /// closes the window on either, so neither may be sampled less often than the
 /// other — a bond can land inside one 600 ms tick.
-#[tauri::command]
+#[tauri::command(async)]
 fn pair_poll() -> Result<PairPoll, String> {
     with_link_poll(|link| {
         let raw = link.pair_state_raw().unwrap_or_default();
@@ -968,7 +1049,7 @@ fn attach_shortcuts(link: &Link, mut snap: Snapshot) -> Snapshot {
     snap
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_all(quick: Option<bool>) -> Result<Snapshot, String> {
     with_link(|link| {
         // `quick` is the boot path: one handshake attempt is enough to decide
@@ -1035,7 +1116,10 @@ fn commit(link: &Link, next: &[u8], before: &[u8]) -> Result<(usize, Vec<u8>), S
     let frames = link.write_config(next, before)?;
     // The receiver goes into standby while it writes flash, so the read-back
     // needs a real wake rather than a quick poll.
-    link.ensure_reads(12);
+    // The write that just succeeded proves the device is awake, so a dozen
+    // wake attempts here only lengthened the tail by seconds. Three is enough
+    // to ride out the standby the receiver enters while it stores flash.
+    link.ensure_reads(3);
     let after = match read_block_retrying(link) {
         Ok(block) => block,
         Err(e) => return Err(format!("已写入 {frames} 帧，但读回失败：{e}")),
@@ -1043,7 +1127,7 @@ fn commit(link: &Link, next: &[u8], before: &[u8]) -> Result<(usize, Vec<u8>), S
     Ok((frames, after))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn apply(patch: StatePatch) -> Result<Applied, String> {
     with_link(|link| {
         require_awake(link, 6)?;
@@ -1107,7 +1191,7 @@ fn apply(patch: StatePatch) -> Result<Applied, String> {
 /// cannot nudge back from the page that changed it. If every button stops
 /// being left click, nothing on screen can be clicked any more, so the write
 /// is refused here rather than undone afterwards.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_button(index: u8, action: String) -> Result<Applied, String> {
     with_link(|link| {
         require_awake(link, 6)?;
@@ -1158,7 +1242,7 @@ fn set_button(index: u8, action: String) -> Result<Applied, String> {
 /// reported rather than silently accepted. That check cannot tell whether the
 /// firmware *accepts* this checksum convention; only pressing the button can,
 /// which is why the UI says so.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_button_combo(
     index: u8,
     modifiers: u8,
@@ -1273,7 +1357,7 @@ fn attach_macros(link: &Link, mut snap: Snapshot) -> Snapshot {
 /// A button bound to a macro points at it with class 6; the region itself sits
 /// at `0x0300 + 0x180 × slot`. Reading costs 39 frames, so this is offered as
 /// an explicit action rather than folded into every configuration read.
-#[tauri::command]
+#[tauri::command(async)]
 fn read_macro(slot: u8) -> Result<Option<protocol::MacroView>, String> {
     with_link(|link| {
         require_awake(link, 6)?;
@@ -1299,7 +1383,7 @@ fn read_macro(slot: u8) -> Result<Option<protocol::MacroView>, String> {
 /// project publishes for ATK hardware. It is no longer a guess: bound to the
 /// forward button, a two-step F24 macro was pressed and Windows received F24
 /// twice, 250 ms apart, in the order the steps were written.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_button_macro(
     index: u8,
     name: String,
@@ -1367,7 +1451,7 @@ fn set_button_macro(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn export_block() -> Result<BlockDump, String> {
     with_link(|link| {
         require_awake(link, 6)?;
@@ -1385,7 +1469,7 @@ fn export_block() -> Result<BlockDump, String> {
 /// refuses a block with no left click even though the file is the user's own.
 /// Writing it anyway would leave a mouse that moves but cannot press anything,
 /// which is not a state this app should help anyone reach.
-#[tauri::command]
+#[tauri::command(async)]
 fn import_block(hex: String) -> Result<Applied, String> {
     let cleaned: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
     if cleaned.len() != CONFIG_END * 2 {
@@ -1413,7 +1497,7 @@ fn import_block(hex: String) -> Result<Applied, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn wake() -> bool {
     with_link(|link| Ok(link.ensure_reads(10))).unwrap_or(false)
 }
@@ -1424,7 +1508,7 @@ fn wake() -> bool {
 /// best this program can do is take the user straight there instead of saying
 /// "go find it yourself". Uses `cmd /c start` because `ms-settings:` is a shell
 /// URI, not an executable.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_bluetooth_settings() -> Result<(), String> {
     std::process::Command::new("cmd")
         .args(["/c", "start", "ms-settings:bluetooth"])
@@ -1440,7 +1524,7 @@ fn open_bluetooth_settings() -> Result<(), String> {
 /// configuration goes through four-byte records plus a commit frame. Mixing
 /// the two would mean a DPI edit also stamps the rate, so the rate gets its
 /// own entry point, its own read-back and its own error message.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_report_rate(hz: u32) -> Result<RateResult, String> {
     with_link(|link| {
         let allowed = protocol::rates_for(link.product_id);
@@ -1503,7 +1587,7 @@ fn read_rgb_patiently(link: &Link) -> Option<protocol::DongleRgb> {
 /// The mode and colours are stored as one ten-byte payload in a single frame;
 /// there is no commit step and nothing to undo, so the UI reads the old value
 /// first and can put it back.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_dongle_rgb(mode: u8, color1: String, color2: String, color3: String) -> Result<DongleRgbView, String> {
     fn parse(hex: &str) -> Result<[u8; 3], String> {
         let s = hex.trim().trim_start_matches('#');
@@ -1541,7 +1625,7 @@ fn set_dongle_rgb(mode: u8, color1: String, color2: String, color3: String) -> R
 // refused write comes back looking exactly like a successful one.
 
 /// Switch long range mode (0x16). Reports what the device now holds (0x17).
-#[tauri::command]
+#[tauri::command(async)]
 fn set_long_range(on: bool) -> Result<bool, String> {
     with_link(|link| {
         link.set_long_range(on)?;
@@ -1552,7 +1636,7 @@ fn set_long_range(on: bool) -> Result<bool, String> {
 }
 
 /// Switch onboard profile (0x0f). Reports what the device now holds (0x0e).
-#[tauri::command]
+#[tauri::command(async)]
 fn set_current_config(index: u8) -> Result<u8, String> {
     with_link(|link| {
         link.set_current_config(index)?;
@@ -1568,12 +1652,12 @@ fn set_current_config(index: u8) -> Result<u8, String> {
 /// the time this runs the user has already been asked. Nothing else in the app
 /// reaches 0x09, and no poll or diagnostic sends it either — an accidental
 /// factory reset is unrecoverable, so the whole path is kept to one call site.
-#[tauri::command]
+#[tauri::command(async)]
 fn factory_reset() -> Result<(), String> {
     with_link(|link| link.factory_reset())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn forget() {
     if let Ok(mut guard) = LINK.lock() {
         *guard = None;
@@ -1609,7 +1693,7 @@ fn settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 
 /// Missing or unreadable file means defaults — never an error the UI must
 /// handle on first launch.
-#[tauri::command]
+#[tauri::command(async)]
 fn load_settings(app: tauri::AppHandle) -> Settings {
     settings_path(&app)
         .ok()
@@ -1618,7 +1702,7 @@ fn load_settings(app: tauri::AppHandle) -> Settings {
         .unwrap_or_default()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(app: tauri::AppHandle, theme: String) -> Result<(), String> {
     if !["system", "light", "dark"].contains(&theme.as_str()) {
         return Err(format!("未知主题模式：{theme}"));
@@ -1635,7 +1719,7 @@ fn save_settings(app: tauri::AppHandle, theme: String) -> Result<(), String> {
 /// rates, profile count) is hard-coded in the markup and in `device_info`
 /// respectively, so shipping it twice only gave the two copies room to drift.
 /// The stored value is in units of 10 seconds — the vendor app's own list.
-#[tauri::command]
+#[tauri::command(async)]
 fn capabilities() -> serde_json::Value {
     serde_json::json!({
         // 10-second units, so 3 is half a minute and 180 is half an hour. The
@@ -2727,4 +2811,74 @@ pub fn diagnostic(args: &[String]) {
 /// Space-separated hex, for traces and dumps. Shared with `hid.rs`.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod firmware_header_tests {
+    use super::*;
+
+    /// Build a header the way the vendor tool lays it out: five u32 scalars,
+    /// three u8 ids, then the string table, zero-padded to 8192 bytes.
+    fn build_header(header_length: u32, device_type: u8, next: u32) -> Vec<u8> {
+        let mut h = vec![0u8; 0x2000];
+        h[4..8].copy_from_slice(&header_length.to_le_bytes());
+        h[8..12].copy_from_slice(&4096u32.to_le_bytes()); // fwLength
+        h[12..16].copy_from_slice(&next.to_le_bytes()); // nextFileAddress
+        h[20] = device_type;
+        h[23..23 + 8].copy_from_slice(b"NRF52840");
+        let sum = h[8..header_length as usize]
+            .iter()
+            .fold(0u32, |a, b| a.wrapping_add(*b as u32));
+        let crc = 0x5555_5555u32.wrapping_sub(sum);
+        h[0..4].copy_from_slice(&crc.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn accepts_a_header_whose_crc_matches() {
+        let h = build_header(720, 210, 0);
+        let img = parse_image("ok.bin".into(), h.len() as u64, &h).unwrap();
+        assert!(
+            !img.compatibility.contains("固件头校验"),
+            "校验和正确的头不该被判为校验失败: {}",
+            img.compatibility
+        );
+    }
+
+    #[test]
+    fn rejects_a_header_with_a_flipped_byte() {
+        let mut h = build_header(720, 210, 0);
+        h[100] ^= 0xff;
+        let img = parse_image("bad.bin".into(), h.len() as u64, &h).unwrap();
+        assert!(!img.compatible);
+        assert!(
+            img.compatibility.contains("固件头校验"),
+            "应提示校验不符，实际: {}",
+            img.compatibility
+        );
+    }
+
+    #[test]
+    fn follows_next_file_address_to_the_second_image() {
+        let first = build_header(720, 210, 0x3000); // image 1 occupies 0x3000 bytes
+        let second = build_header(720, 211, 0);
+        let mut file = first.clone();
+        file.resize(0x3000, 0);
+        file.extend_from_slice(&second);
+        file.resize(0x3000 + 0x2000 + 4096, 0);
+        let img = parse_image("pair.bin".into(), file.len() as u64, &file).unwrap();
+        assert_eq!(img.images.len(), 2, "应识别出 Main + Slave 两份镜像");
+        assert_eq!(img.images[0].device_type, 210);
+        assert_eq!(img.images[1].device_type, 211);
+        assert_eq!(img.images[1].offset, 0x3000);
+    }
+
+    #[test]
+    fn rejects_an_oversized_header_length() {
+        let mut h = build_header(720, 210, 0);
+        h[4..8].copy_from_slice(&0x2001u32.to_le_bytes()); // vendor engine limit
+        let img = parse_image("big.bin".into(), h.len() as u64, &h).unwrap();
+        assert!(!img.compatible);
+        assert!(img.compatibility.contains("8192"), "实际: {}", img.compatibility);
+    }
 }

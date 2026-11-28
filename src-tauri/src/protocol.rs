@@ -1708,7 +1708,10 @@ pub struct Snapshot {
     pub dpi_light: DpiLight,
     /// `#rrggbb` per usable colour record.
     pub colors: Vec<String>,
-    /// 0x0000 report-rate byte: 0x01 = 1K, 0x20 = 4K, 0x40 = 8K.
+    /// 0x0000 report-rate byte: 0x01 = 1K, 0x20 = 4K. `0x40` appears in the
+    /// vendor tool's byte map but is **absent from its own `REPORT_RATE`
+    /// enum** (R_125/250/500/1000/2000/4000) and from both manuals, so its
+    /// meaning is unknown and nothing here ever writes it.
     pub report_rate: u8,
     /// What that byte means in Hz. `None` for a code nobody has measured,
     /// which is the honest answer for 0x40 and anything else unrecorded.
