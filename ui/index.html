@@ -463,53 +463,6 @@
 
     <!-- connection -->
     <section class="page" id="page-connection">
-      <div class="grid two">
-      <div class="card">
-        <div class="card-head">
-          <h3>当前连接</h3>
-          <button class="btn ghost" id="btn-conn-refresh">刷新</button>
-        </div>
-        <div class="link-state">
-          <div class="link-badge" id="conn-badge">检测中…</div>
-          <ul class="kv">
-            <li><span>链路</span><b id="kv-link">—</b></li>
-            <li><span>鼠标</span><b id="kv-online">—</b></li>
-            <li><span>接收器 CID</span><b id="kv-cid">—</b></li>
-            <li><span>接收器 MID</span><b id="kv-mid">—</b></li>
-            <li><span>产品 ID</span><b id="kv-pid">—</b></li>
-          </ul>
-        </div>
-        <p class="note">
-          链路只能判到「有线 / 2.4G / 未知」三档：软件是通过接收器与鼠标通信的，
-          鼠标切到蓝牙档后接收器就不再有任何回应，那种情况与「鼠标在待机」无法区分，所以显示为未知而不是猜一个。
-        </p>
-        <p class="note" id="conn-hint"></p>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h3>蓝牙模式状态</h3>
-          <button class="btn ghost" id="btn-ble-refresh">检测蓝牙</button>
-        </div>
-        <div class="link-state">
-          <div class="link-badge off" id="ble-badge">未检测</div>
-          <ul class="kv">
-            <li><span>设备</span><b id="ble-name">—</b></li>
-            <li><span>蓝牙地址</span><b id="ble-addr">—</b></li>
-            <li><span>连接状态</span><b id="ble-connected">—</b></li>
-            <li><span>电量（GATT）</span><b id="ble-battery">—</b></li>
-            <li><span>标准服务</span><b id="ble-services">—</b></li>
-            <li><span>厂商服务</span><b id="ble-vendor">—</b></li>
-          </ul>
-        </div>
-        <p class="note">
-          蓝牙档下鼠标不经过接收器，而是以 HID-over-GATT 设备直连电脑，
-          因此只有标准 GATT 服务（电量）可读，配置读写仍需切回 2.4G 或有线档。
-        </p>
-        <p class="note" id="ble-note"></p>
-      </div>
-      </div>
-
       <div class="card">
         <h3>2.4G 重新配对</h3>
         <ol class="steps">

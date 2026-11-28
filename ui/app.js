@@ -21,7 +21,7 @@ const PAGE_META = {
   buttons: ['按键', '六个物理键的功能分配'],
   performance: ['性能', '防抖、修正与传感器选项'],
   power: ['省电', '自动休眠与传感器模式'],
-  connection: ['连接', '当前链路、蓝牙状态与 2.4G 配对'],
+  connection: ['连接', '2.4G 重新配对与蓝牙连接'],
   firmware: ['固件', '当前版本、固件包校验与升级通道'],
   diagnostics: ['诊断', '原始配置块与运行日志'],
 };
@@ -385,49 +385,15 @@ async function loadConfig(quick = false) {
 }
 
 async function loadConnection() {
-  await loadBluetooth();
+  // Kept for the pairing flow, which asks `state.connection.online` to choose
+  // its wording. The two cards that used to render this are gone: the rail
+  // badge already says whether the receiver can see the mouse.
   try {
-    const conn = await invoke('connection');
-    state.connection = conn;
-    renderConnection();
+    state.connection = await invoke('connection');
   } catch (e) {
     state.connection = null;
-    // A silent receiver is the normal standby state, so this is not an error
-    // banner — the badge just says it cannot see the mouse right now.
-    $('conn-badge').textContent = '未连接';
-    $('conn-badge').className = 'link-badge off';
-    ['kv-link', 'kv-online', 'kv-cid', 'kv-mid'].forEach((id) => {
-      $(id).textContent = '—';
-    });
-    $('kv-pid').textContent = state.info
-      ? `0x${state.info.productId.toString(16)}`
-      : '—';
-    $('conn-hint').textContent =
-      '收不到数据：鼠标可能正在待机（动一下就好），也可能已经切到蓝牙档 —— 蓝牙档下接收器不参与通信，本软件收不到数据属正常。';
     logLine(`读取连接状态失败：${e}`);
   }
-}
-
-function renderConnection() {
-  const c = state.connection;
-  if (!c) return;
-  const label = { wired: '有线 · USB', wireless: '2.4G 无线', unknown: '未知' }[c.link] || '未知';
-  $('kv-link').textContent = label;
-  $('kv-online').textContent = c.online ? '在线' : '无响应';
-  $('kv-cid').textContent = c.cid === null || c.cid === undefined ? '—' : `0x${c.cid.toString(16)}`;
-  $('kv-mid').textContent = c.mid === null || c.mid === undefined ? '—' : `0x${c.mid.toString(16)}`;
-  $('kv-pid').textContent = `0x${c.productId.toString(16)}`;
-
-  const badge = $('conn-badge');
-  badge.textContent = c.online ? `${label} · 已连接` : `${label} · 鼠标无响应`;
-  badge.className = `link-badge ${c.online ? 'on' : 'off'}`;
-
-  // A silent receiver has two very different explanations and only the user
-  // knows which: the mouse is asleep, or it sits on the Bluetooth channel where
-  // the dongle is out of the loop entirely. Name both instead of guessing.
-  $('conn-hint').textContent = c.online
-    ? ''
-    : '收不到数据：要么是鼠标在待机（动一下就好），要么是它已经切到蓝牙档 —— 蓝牙档下本软件本来就收不到数据，属正常。';
 }
 
 /**
@@ -440,6 +406,12 @@ function renderConnection() {
  * It walks the radio, so it is not cheap: cache it for a while and let the
  * polling loop reuse the result instead of rescanning on every miss.
  */
+/**
+ * Bluetooth mode lives outside the 2.4 GHz receiver entirely: the mouse shows up
+ * as its own HID-over-GATT device. The offline path uses this to tell "mouse is
+ * on Bluetooth" apart from "mouse is gone" — it walks the radio, so the result
+ * is cached and reused by the polling loop.
+ */
 const BLE_SCAN_TTL = 20000;
 async function bluetoothSnapshot(force = false) {
   const now = Date.now();
@@ -450,57 +422,6 @@ async function bluetoothSnapshot(force = false) {
   state.bluetooth = devices ?? [];
   state.bleAt = now;
   return state.bluetooth;
-}
-
-async function loadBluetooth(force = true) {
-  const badge = $('ble-badge');
-  badge.textContent = '检测中…';
-  badge.className = 'link-badge off';
-  try {
-    // `bluetoothSnapshot` already caches what it found; this only renders it.
-    await bluetoothSnapshot(force);
-    renderBluetooth();
-  } catch (e) {
-    state.bluetooth = [];
-    $('ble-note').textContent = `蓝牙检测失败：${e}`;
-    for (const id of ['ble-name', 'ble-addr', 'ble-connected', 'ble-battery', 'ble-services', 'ble-vendor']) {
-      $(id).textContent = '—';
-    }
-    badge.textContent = '检测失败';
-    logLine(`蓝牙检测失败：${e}`);
-  }
-}
-
-function renderBluetooth() {
-  const list = state.bluetooth ?? [];
-  const badge = $('ble-badge');
-  if (list.length === 0) {
-    badge.textContent = '未发现蓝牙设备';
-    badge.className = 'link-badge off';
-    for (const id of ['ble-name', 'ble-addr', 'ble-connected', 'ble-battery', 'ble-services', 'ble-vendor']) {
-      $(id).textContent = '—';
-    }
-    // Two honest reasons: the switch is not on Bluetooth, or the mouse was
-    // never paired with this PC. Say both instead of blaming the app.
-    $('ble-note').textContent =
-      '没有发现玄派蓝牙设备：要么鼠标底部位没拨到蓝牙档，要么这台电脑还没和它配对过（配对步骤见下方）。';
-    return;
-  }
-  const d = list[0];
-  $('ble-name').textContent = d.name || '—';
-  $('ble-addr').textContent = d.address || '—';
-  $('ble-connected').textContent = d.connected ? '已连接' : '未连接';
-  $('ble-battery').textContent = d.battery == null ? '—' : `${d.battery}%`;
-  $('ble-services').textContent = d.services.length ? d.services.join(' · ') : '—';
-  $('ble-vendor').textContent = d.vendorServices.length ? d.vendorServices.join(' · ') : '无';
-  badge.textContent = d.connected ? `蓝牙已连接 · ${d.name}` : `蓝牙未连接 · ${d.name}`;
-  badge.className = `link-badge ${d.connected ? 'on' : 'off'}`;
-  $('ble-note').textContent = d.error
-    ? `读取 GATT 出错：${d.error}`
-    : d.battery == null
-      ? '已发现设备，但电池服务未返回数值（设备可能已断开或电量服务未就绪）。'
-      : '电量来自标准蓝牙电池服务（0x180F），与 2.4G 通道读到的值是同一个电池。';
-  logLine(`蓝牙：${d.name} ${d.address} 电量 ${d.battery ?? '—'}%`);
 }
 
 // How long we keep watching. The receiver itself counts down from 23 s, so a
@@ -660,7 +581,6 @@ async function markOffline(reason) {
       { label: '打开连接页', run: () => switchPage('connection') },
     );
     logLine(`蓝牙模式：${ble.name}（${ble.address}）电量 ${ble.battery ?? '—'}%`);
-    renderBluetooth();
     return;
   }
 
@@ -2130,11 +2050,6 @@ async function boot() {
     await loadDevice();
     await loadConfig();
     toast('ok', '已重新读取');
-  });
-  $('btn-ble-refresh').addEventListener('click', () => loadBluetooth(true));
-  $('btn-conn-refresh').addEventListener('click', async () => {
-    await loadConnection();
-    toast('ok', '连接状态已刷新');
   });
   $('btn-pair').addEventListener('click', startPairing);
   $('btn-bt-settings').addEventListener('click', async () => {
