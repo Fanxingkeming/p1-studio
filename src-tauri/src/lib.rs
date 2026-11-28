@@ -561,7 +561,7 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     let cid_ok = !ids_known || cid == seen_cid;
     let mid_ok = !ids_known || mid == seen_mid;
 
-    let (compatible, compatibility) = if !crc_ok {
+    let (mut compatible, mut compatibility) = if !crc_ok {
         (
             false,
             match crc_expected {
@@ -644,6 +644,23 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
             break;
         }
         offset += next;
+    }
+
+    // A container can carry more than one image (Main + Slave). Checking only
+    // the first one lets a package through whose *second* image targets another
+    // chip — the failure would then surface mid-flash in the vendor engine.
+    if compatible {
+        if let Some(bad) = images.iter().skip(1).find(|im| {
+            !im.ic_name.is_empty()
+                && !im.ic_name.eq_ignore_ascii_case(product.mcu_mouse)
+                && !im.ic_name.eq_ignore_ascii_case(product.mcu_dongle)
+        }) {
+            compatible = false;
+            compatibility = format!(
+                "不适用：包里第 {} 份镜像的芯片是 {}，本机没有这个芯片（鼠标 {} / 接收器 {}）。",
+                bad.index, bad.ic_name, product.mcu_mouse, product.mcu_dongle
+            );
+        }
     }
 
     Ok(FirmwareImage {
@@ -1800,11 +1817,6 @@ fn save_settings(app: tauri::AppHandle, theme: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn capabilities() -> serde_json::Value {
     serde_json::json!({
-        // 10-second units, so 3 is half a minute and 180 is half an hour. The
-        // list stops where the vendor app's does; nothing here is a guess about
-        // what the firmware would accept beyond 0xff units.
-        "sleepTimeout": [3, 6, 12, 18, 30, 60, 90, 120, 180],
-        "sleepUnitSeconds": 10,
         "sensorModes": [
             { "value": 0, "label": "基本" },
             { "value": 1, "label": "竞技固件" },
@@ -2912,6 +2924,14 @@ mod firmware_header_tests {
         h
     }
 
+    /// Recompute headCRC after a test edits the header body, so the case under
+    /// test is the one that fails, not the checksum.
+    fn fix_crc(h: &mut [u8]) {
+        let len = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
+        let sum = h[8..len].iter().fold(0u32, |a, b| a.wrapping_add(*b as u32));
+        h[0..4].copy_from_slice(&0x5555_5555u32.wrapping_sub(sum).to_le_bytes());
+    }
+
     #[test]
     fn accepts_a_header_whose_crc_matches() {
         let h = build_header(720, 210, 0);
@@ -2962,6 +2982,33 @@ mod firmware_header_tests {
         assert!(
             img.compatibility.contains("只读到"),
             "应提示头部未读全，实际: {}",
+            img.compatibility
+        );
+    }
+
+    #[test]
+    fn a_second_image_with_a_foreign_chip_blocks_the_package() {
+        // Image 1 must match the product, or the package is already rejected
+        // before the second image is looked at.
+        let mouse_chip = protocol::PRODUCTS[0].mcu_mouse;
+        let mut first = build_header(720, 210, 0x3000);
+        first[23 + 64..23 + 64 + mouse_chip.len()].copy_from_slice(mouse_chip.as_bytes());
+        let mut second = build_header(720, 211, 0);
+        // Put a chip this product does not use into image 2's icName slot.
+        second[23 + 64..23 + 64 + 9].copy_from_slice(b"OTHERCHIP");
+        fix_crc(&mut first);
+        fix_crc(&mut second);
+        let mut file = first.clone();
+        file.resize(0x3000, 0);
+        file.extend_from_slice(&second);
+        file.resize(0x3000 + 0x2000 + 4096, 0);
+
+        let img = parse_image("pair.bin".into(), file.len() as u64, &file).unwrap();
+        assert_eq!(img.images.len(), 2);
+        assert!(!img.compatible, "第二份镜像芯片不匹配时不应放行");
+        assert!(
+            img.compatibility.contains("第 2 份"),
+            "应指认是哪一份，实际: {}",
             img.compatibility
         );
     }

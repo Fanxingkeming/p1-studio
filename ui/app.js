@@ -644,7 +644,9 @@ async function pollStatus() {
     // whether the mouse answers at all.
     const s = await invoke('status', { full: false });
     if (!s.online) {
-      state.missed = (state.missed || 0) + 1;
+      // Each miss costs a full read timeout (~470 ms), so jump straight to the
+      // slow cadence instead of paying two more fast rounds first.
+      state.missed = Math.max((state.missed || 0) + 1, 3);
       if (state.online) await markOffline(WAKE_HINT);
       return;
     }
@@ -1333,11 +1335,11 @@ async function inspectFirmware(file) {
   box.classList.remove('hidden');
   box.innerHTML = '<p class="note">正在解析…</p>';
   try {
-    // Only the header is needed, and the WebView will not tell us the file's
-    // real path — so read the bytes themselves. 8 KiB, not 1 KiB: the header
-    // checksum covers bytes 8..headLength-1 and headLength can reach 8192, so
-    // a 1 KiB slice made the check impossible (and used to crash on it).
-    const slice = await file.slice(0, 8192).arrayBuffer();
+    // The whole file, not just the header: an upgrade container can chain a
+    // second image behind `nextFileAddress`, which always sits past the 8 KiB
+    // header — a header-only slice made that chain invisible. Images are tens
+    // of KB, so 4 MiB is a generous ceiling that still refuses a wrong pick.
+    const slice = await file.slice(0, 4 * 1024 * 1024).arrayBuffer();
     const img = await invoke('parse_firmware', {
       name: file.name,
       size: file.size,
