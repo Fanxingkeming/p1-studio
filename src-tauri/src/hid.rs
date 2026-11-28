@@ -38,6 +38,17 @@ const WRITE_GAP: Duration = Duration::from_millis(5);
 /// it just returns nothing and costs a whole wake cycle.
 const COMMIT_SETTLE: Duration = Duration::from_millis(2200);
 
+/// Pacing for the wake handshake. Measured: the device needs a moment after
+/// the nonce before it answers, and a silent one is worth retrying only after
+/// a longer gap.
+const WAKE_PRE_READ: Duration = Duration::from_millis(50);
+const WAKE_SETTLE: Duration = Duration::from_millis(250);
+const WAKE_RETRY_GAP: Duration = Duration::from_millis(700);
+
+/// When the receiver refuses the commit frame the records are already staged,
+/// so the shorter wait is enough — measured, not assumed.
+const SETTLE_WITHOUT_COMMIT: Duration = Duration::from_millis(300);
+
 /// Payload byte for the commit frame at [`WRITE_COMMIT_ADDR`].
 ///
 /// A zero-length write is refused by this receiver (byte 2 comes back as `01`),
@@ -607,13 +618,13 @@ impl Link {
                 0x00,
             ];
             let _ = self.send(cmd::HANDSHAKE, 0, &nonce);
-            sleep(Duration::from_millis(50));
+            sleep(WAKE_PRE_READ);
             if self.read_block(0x0000, 1, 2).is_some() {
                 // Let the commit/standby timer settle before the real read.
-                sleep(Duration::from_millis(250));
+                sleep(WAKE_SETTLE);
                 return true;
             }
-            sleep(Duration::from_millis(700));
+            sleep(WAKE_RETRY_GAP);
         }
         false
     }
@@ -784,7 +795,7 @@ impl Link {
         // refuses it has still taken the data, so this no longer fails.
         match self.exchange(cmd::WRITE, WRITE_COMMIT_ADDR, &[COMMIT_PAYLOAD], 600) {
             Some(_) => sleep(COMMIT_SETTLE),
-            None => sleep(Duration::from_millis(300)),
+            None => sleep(SETTLE_WITHOUT_COMMIT),
         }
         Ok(sent)
     }

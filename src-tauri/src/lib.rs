@@ -42,6 +42,19 @@ static LAST_RECONNECT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 const RECONNECT_FLOOR: Duration = Duration::from_secs(2);
 
+/// Gap before re-reading a receiver that answered with an all-zero block: it is
+/// still in standby and needs the handle woken first.
+const ZERO_BLOCK_RETRY_GAP: Duration = Duration::from_millis(400);
+
+/// One early sample after writing the active stage. Measured: a stage that is
+/// going to revert does it fast, and sampling for fourteen seconds never saw a
+/// later change — so this is a check, not a hold.
+const ACTIVE_STAGE_SETTLE: Duration = Duration::from_millis(2500);
+
+/// The receiver stores an RGB write for a few hundred ms and answers nothing;
+/// this is the gap between read attempts while it does.
+const RGB_READ_RETRY_GAP: Duration = Duration::from_millis(150);
+
 /// Marker for "someone else is using the device right now". Callers that poll
 /// use it to answer from cache instead of queueing.
 const BUSY: &str = "__device_busy__";
@@ -1162,7 +1175,7 @@ fn read_block_retrying(link: &Link) -> Result<Vec<u8>, String> {
             return Ok(block);
         }
         last = Some(block);
-        sleep(Duration::from_millis(400));
+        sleep(ZERO_BLOCK_RETRY_GAP);
         let _ = link.ensure_reads(2);
     }
     Err(match last {
@@ -1232,7 +1245,7 @@ fn apply(patch: StatePatch) -> Result<Applied, String> {
         // button feel broken.
         if patch.active_stage.is_some() {
             let want = decode(&after).active_stage;
-            sleep(Duration::from_millis(2500));
+            sleep(ACTIVE_STAGE_SETTLE);
             if let Ok(later) = read_block_retrying(link) {
                 let now = decode(&later).active_stage;
                 if now != want {
@@ -1637,7 +1650,7 @@ pub struct RateResult {
 fn read_rgb_patiently(link: &Link) -> Option<protocol::DongleRgb> {
     for attempt in 0..5 {
         if attempt > 0 {
-            sleep(Duration::from_millis(150));
+            sleep(RGB_READ_RETRY_GAP);
         }
         if let Some(v) = link.read_dongle_rgb() {
             return Some(v);

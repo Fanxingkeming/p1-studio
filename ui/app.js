@@ -396,7 +396,7 @@ async function loadConnection() {
     // banner — the badge just says it cannot see the mouse right now.
     $('conn-badge').textContent = '未连接';
     $('conn-badge').className = 'link-badge off';
-    ['kv-link', 'kv-online', 'kv-cid', 'kv-mid', 'kv-pair'].forEach((id) => {
+    ['kv-link', 'kv-online', 'kv-cid', 'kv-mid'].forEach((id) => {
       $(id).textContent = '—';
     });
     $('kv-pid').textContent = state.info
@@ -416,11 +416,6 @@ function renderConnection() {
   $('kv-online').textContent = c.online ? '在线' : '无响应';
   $('kv-cid').textContent = c.cid === null || c.cid === undefined ? '—' : `0x${c.cid.toString(16)}`;
   $('kv-mid').textContent = c.mid === null || c.mid === undefined ? '—' : `0x${c.mid.toString(16)}`;
-  // null means the receiver never answered, which is not the same as
-  // "nothing bonded" — say 未知 instead of inventing state 0.
-  $('kv-pair').textContent = c.pairState == null
-    ? '未知（接收器未应答）'
-    : (PAIR_LABEL[c.pairState] ?? `状态 ${c.pairState}`);
   $('kv-pid').textContent = `0x${c.productId.toString(16)}`;
 
   const badge = $('conn-badge');
@@ -511,19 +506,6 @@ function renderBluetooth() {
 // How long we keep watching. The receiver itself counts down from 23 s, so a
 // little more than that covers the whole window without over-running it.
 const PAIR_WINDOW_MS = 26000;
-
-// What the receiver reports in 0x06. Measured, not guessed:
-//   0 = nothing bonded   1 = window open, counting down
-//   2 = bonded           3 = bonded and idle (the state before a re-pair)
-const PAIR_LABEL = {
-  // Measured: this receiver answers 0x06 with `00 00` whether or not a mouse is
-  // bonded (it read `00 00` while the mouse was online). So 0 does not mean
-  // "nothing bonded" — say what we actually know.
-  0: '未知（0x06 回 0，本机型不区分）',
-  1: '配对中',
-  2: '已配对',
-  3: '已配对',
-};
 
 /**
  * Re-pairing is destructive: opening the window drops the live link, and a
