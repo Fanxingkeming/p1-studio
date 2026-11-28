@@ -861,3 +861,16 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
   line-height: 1.85;
 }
 .steps b { color: var(--text); }
+
+/* Marks a control that exists in the protocol but could not be reproduced on
+   hardware — so nobody reads "written successfully" as "the device obeys". */
+.warn-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  border-radius: 5px;
+  padding: 1px 6px;
+  margin-left: 6px;
+  vertical-align: 2px;
+}

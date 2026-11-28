@@ -429,7 +429,7 @@
     <!-- power -->
     <section class="page" id="page-power">
       <div class="card">
-        <h3>自动休眠</h3>
+        <h3>自动休眠 <span class="warn-tag">未验证</span></h3>
         <div class="field">
           <label for="in-sleep">闲置多久后休眠</label>
           <div class="field-control">
@@ -438,7 +438,15 @@
         </div>
         <p class="note">
           存在 <code>0x00AD</code>，单位 10 秒：6 = 1 分钟，180 = 30 分钟。
-          <b>本机实测过</b>：设成 1 之后约 20 秒鼠标就从链路上消失，设成 6 时几分钟都不会。
+          <b>但这一项在本机没能复现</b>：2026-11-28 的对照实验里，写入 6（60 秒）与
+          180（30 分钟）后静默 70 秒，鼠标<b>两次都在 70 秒内从链路上消失</b>；
+          并且另起进程回读该字段始终是 0（不在合法档位里），说明写入没有落盘。
+        </p>
+        <p class="note">
+          三份官方资料都不支持这一项：官方驱动全文没有休眠相关的界面文字，
+          <code>Config.ini</code> 没有 sleep 字段，MetaHub 的 <code>sleep_time</code>
+          只出现在三份键盘定义里，鼠标的 <code>mouse_p1.xml</code> 没有任何功能声明。
+          所以这里写入成功只代表「命令被接受」，不代表鼠标会照做。
         </p>
         <p class="note">
           这里以前写的是 <code>0x00B5 / 0x00B7</code>，那是错的 —— <code>0x00B5</code> 起的 6 个字节是「传感器性能行」：

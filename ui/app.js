@@ -258,6 +258,22 @@ function edit(key, value) {
   refreshApplyButton();
 }
 
+/**
+ * A device that reports a sleep value outside the table (this one reports 0)
+ * would leave the select blank, which reads as a broken control. Runs at render
+ * time, because at boot the snapshot has not been read yet.
+ */
+function ensureSleepOption(value) {
+  const sel = $('in-sleep');
+  if (value == null) return;
+  if (Array.from(sel.options).some((o) => o.value === String(value))) return;
+  const unit = state.caps?.sleepUnitSeconds ?? 10;
+  const opt = document.createElement('option');
+  opt.value = String(value);
+  opt.textContent = `未知档位（设备报 ${value}，约 ${value * unit} 秒）`;
+  sel.prepend(opt);
+}
+
 const effectiveStages = () => state.draft.dpiStages ?? state.snapshot?.dpiStages ?? [];
 const effectiveStage = () => state.draft.activeStage ?? state.snapshot?.activeStage ?? 0;
 const effectiveCount = () =>
@@ -771,7 +787,9 @@ function renderOverview() {
   const draft = { ...s, ...state.draft };
   if (!s) return;
   $('kv-debounce').textContent = `${draft.debounce ?? '—'} ms`;
-  $('kv-sleep').textContent = `闲置 ${sleepLabel(draft.sleepTimeout ?? 0)} 后`;
+  // The 0x00AD write does not survive on this firmware (see the 省电 page note),
+  // so the value is reported as read but never as a promise.
+  $('kv-sleep').textContent = `闲置 ${sleepLabel(draft.sleepTimeout ?? 0)} 后（未验证）`;
   $('kv-motion').textContent = draft.motionSync ? '开' : '关';
   $('kv-ripple').textContent = draft.rippleControl ? '开' : '关';
 }
@@ -1907,6 +1925,7 @@ async function applyReportRate() {
 function renderPower() {
   if (!state.snapshot) return;
   const draft = { ...state.snapshot, ...state.draft };
+  ensureSleepOption(draft.sleepTimeout);
   $('in-sleep').value = String(draft.sleepTimeout ?? 6);
   $('in-mode').value = String(draft.sensorMode ?? 0);
 }
@@ -2157,9 +2176,16 @@ async function boot() {
 
   const options = state.caps?.sleepTimeout ?? [3, 6, 12, 18, 30, 60, 90, 120, 180];
   const unit = state.caps?.sleepUnitSeconds ?? 10;
-  $('in-sleep').innerHTML = options
-    .map((v) => `<option value="${v}">${sleepLabel(v, unit)}</option>`)
-    .join('');
+  const rows = options.map((v) => `<option value="${v}">${sleepLabel(v, unit)}</option>`);
+  // A device that reports a value outside the table (this one reports 0) would
+  // otherwise leave the select blank, which reads as a broken control.
+  const stored = state.draft?.sleepTimeout ?? state.snapshot?.sleepTimeout;
+  if (stored != null && !options.includes(stored)) {
+    rows.unshift(
+      `<option value="${stored}">未知档位（设备报 ${stored}${unit ? `，约 ${stored * unit} 秒` : ''}）</option>`,
+    );
+  }
+  $('in-sleep').innerHTML = rows.join('');
 
   // The window must be usable even when there is nothing to talk to. So boot
   // does the cheap probes first and only pays for the 192-byte configuration
