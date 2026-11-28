@@ -2218,29 +2218,50 @@ pub fn diagnostic(args: &[String]) {
                 let (cid, mid) = identity.map(|i| (i.cid, i.mid)).unwrap_or((0, 0));
                 line!("identity: cid 0x{cid:02x} mid 0x{mid:02x}");
                 line!("---- before ----");
-                line!("0x06 {:?}", link.pair_state_raw());
+                let before = link.pair_state_raw().unwrap_or_default();
+                let before_state = before.first().copied();
+                line!("0x06 {:?}", &before[..before.len().min(2)]);
                 match link.enter_pair(cid, mid) {
                     Ok(()) => line!("enter_pair(0x{cid:02x}, 0x{mid:02x}) sent"),
                     Err(e) => line!("enter_pair failed: {e}"),
                 }
                 let deadline = std::time::Instant::now() + Duration::from_secs(secs);
                 let mut tick = 0;
+                // The window has to be seen open (state 1) before a bonded state
+                // counts: a mouse that was already paired also reads 2 or 3, and
+                // without this the run would report success without pairing.
+                let mut saw_open = false;
                 loop {
                     sleep(Duration::from_millis(600));
                     tick += 1;
                     let raw = link.pair_state_raw().unwrap_or_default();
+                    let state = raw.first().copied();
+                    let online = link.read_block(0x0000, 2, 1).is_some();
                     line!(
                         "t+{:>4} ms 0x06 {:?} | online {}",
                         (secs * 1000).saturating_sub(deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64),
                         &raw[..raw.len().min(2)],
-                        link.read_block(0x0000, 2, 1).is_some()
+                        online
                     );
-                    if raw.first().copied() == Some(2) {
-                        line!("BONDED");
+                    if state == Some(1) {
+                        saw_open = true;
+                    }
+                    // 2 = bonded, 3 = bonded and idle. This mouse reports 3 the
+                    // moment it joins, so waiting only for 2 made a successful
+                    // pairing print "window closed without a bond". Both the
+                    // open window and the mouse answering are required, so a
+                    // pre-existing bond cannot be mistaken for a new one.
+                    if saw_open && matches!(state, Some(2) | Some(3)) && online {
+                        line!("BONDED (0x06 state {state:?}, mouse answering, window was open)");
                         break;
                     }
                     if std::time::Instant::now() >= deadline {
-                        line!("window closed after {tick} polls without a bond");
+                        match before_state {
+                            Some(2) | Some(3) => line!(
+                                "window closed after {tick} polls; mouse was already bonded, nothing paired"
+                            ),
+                            _ => line!("window closed after {tick} polls without a bond"),
+                        }
                         break;
                     }
                 }
