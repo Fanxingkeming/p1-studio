@@ -906,7 +906,7 @@ details.why .note:first-of-type { margin-top: 4px; }
 
 .dpi-row {
   display: grid;
-  grid-template-columns: 64px 136px minmax(110px, 1fr) 96px;
+  grid-template-columns: 40px 136px minmax(110px, 1fr) 132px 96px;
   gap: 12px;
   align-items: center;
   padding: 10px 12px;
@@ -1157,17 +1157,6 @@ details.why .note:first-of-type { margin-top: 4px; }
   white-space: nowrap;
 }
 
-/* ── stage colour dot (was a full read-only column) ──────── */
-
-.swatch-dot {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-left: 6px;
-  border-radius: 50%;
-  border: 1px solid var(--input-line);
-  vertical-align: middle;
-}
 
 /* ── overview: rows that go somewhere ─────────────────────── */
 

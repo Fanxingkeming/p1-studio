@@ -1492,15 +1492,6 @@ function renderDpi() {
     const idx = document.createElement('div');
     idx.className = 'dpi-idx';
     idx.textContent = index + 1;
-    // The per-stage colour is read-only (its write path is unmeasured), and it
-    // used to take a whole 132 px column — a dot plus a tooltip keeps the fact
-    // visible and gives the width back to the CPI input and slider.
-    const hex = state.snapshot?.colors?.[index] ?? '#000000';
-    const dot = document.createElement('span');
-    dot.className = 'swatch-dot';
-    dot.style.background = hex;
-    dot.title = `设备中的档位颜色 ${hex}（只读：写入尚未验证）`;
-    idx.append(dot);
 
     const input = document.createElement('input');
     input.type = 'number';
@@ -1551,6 +1542,18 @@ function renderDpi() {
       renderOverview();
     });
 
+    // Kept as its own column. A dot-in-the-corner variant was tried and
+    // looked worse — the colour block reads as part of the row, not as a
+    // caption, even though it stays read-only.
+    const colorCell = document.createElement('div');
+    colorCell.className = 'dpi-color';
+    const hex = state.snapshot?.colors?.[index] ?? '#000000';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = hex;
+    swatch.title = `设备中的档位颜色 ${hex}（只读）`;
+    colorCell.append(swatch, document.createTextNode(hex.slice(1).toUpperCase()));
+
     const action = document.createElement(index === active ? 'span' : 'button');
     if (index === active) {
       action.className = 'dpi-badge';
@@ -1564,7 +1567,7 @@ function renderDpi() {
       });
     }
 
-    row.append(idx, xCell, slider, action);
+    row.append(idx, xCell, slider, colorCell, action);
     list.append(row);
   });
 }

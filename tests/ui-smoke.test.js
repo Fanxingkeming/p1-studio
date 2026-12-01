@@ -388,13 +388,15 @@ const BARS = [
   kvRow.click();
   check('点设定行切到性能页', document.getElementById('page-performance').classList.contains('active'));
 
-  console.log('ui-smoke: 档位颜色不再是整列');
+  console.log('ui-smoke: 档位颜色列');
+  // A dot-in-the-corner variant was tried and rolled back on looks; the
+  // colour keeps its own column, so that is what the test locks in.
   const dpiRows = document.querySelectorAll('#dpi-list .dpi-row');
   check('有档位行', dpiRows.length > 0, String(dpiRows.length));
-  check('行内没有颜色列', !dpiRows[0].querySelector('.dpi-color'));
-  const dot = dpiRows[0].querySelector('.swatch-dot');
-  check('颜色降级为圆点', !!dot);
-  check('圆点悬停写明只读', dot && dot.title.includes('只读'), dot && dot.title);
+  const colorCell = dpiRows[0].querySelector('.dpi-color');
+  check('颜色列保留', !!colorCell);
+  check('色块在列内', !!colorCell && !!colorCell.querySelector('.swatch'));
+  check('色块悬停写明只读', !!colorCell && colorCell.querySelector('.swatch').title.includes('只读'));
 
   console.log('ui-smoke: 恢复出厂文案不再暗示有休眠开关');
   document.getElementById('btn-factory-reset').click();
