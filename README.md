@@ -89,6 +89,8 @@ bash build.sh          # 产物：out/Metaphyuni玄熊猫P1管理器.exe
 
 WebView2Loader.dll 已内嵌进 exe（见 `vendor/webview2-com-sys` 的本地补丁），发布物只有 exe。
 
+厂商升级组件（`src-tauri/resources/` 下的 `upgrade-helper.exe`、`HIDUsb.dll` 与三个 CRT DLL）不纳入仓库，构建前需要放好这些文件；CI 只用空占位文件跑单元测试，不产出可发布的 exe。
+
 ## 命令行诊断
 
 不带参数进界面；带参数是诊断模式，用来在没有界面的情况下核对协议：

@@ -17,11 +17,21 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      # The vendor upgrade binaries are deliberately not committed (see
+      # .gitignore). The unit tests only need the include_bytes! paths to
+      # resolve and never execute the 32-bit helper, so empty placeholders are
+      # enough here. Release binaries must be built locally with the real
+      # vendor files in src-tauri/resources/.
+      - name: Stage test-only resource placeholders
+        shell: bash
+        run: |
+          mkdir -p src-tauri/resources
+          for f in upgrade-helper.exe HIDUsb.dll ucrtbased.dll msvcp140.dll vcruntime140.dll; do
+            test -f "src-tauri/resources/$f" || : > "src-tauri/resources/$f"
+          done
+
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
-
-      - name: Release build
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Frontend syntax
         run: node --check ui/app.js
