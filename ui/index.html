@@ -223,7 +223,13 @@
           <span class="dpi-rail-end">26000</span>
         </div>
         <div class="dpi-stage-foot">
-          <span class="note" id="dpi-stage-note">—</span>
+          <div class="dpi-stage-edit">
+            <span class="note" id="dpi-stage-note">—</span>
+            <input type="number" id="dpi-stage-input" min="50" max="26000" step="50" value="800"
+                   aria-label="所选档位的 CPI 数值" />
+            <span class="note">CPI</span>
+            <span class="note" id="dpi-stage-y"></span>
+          </div>
           <button class="btn ghost" id="btn-stage-active" disabled>把第 1 档设为当前</button>
         </div>
         <div class="card-actions">

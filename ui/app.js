@@ -1469,14 +1469,50 @@ function stageColor(index) {
 }
 
 /**
+ * The same colour as a tone that can sit next to six siblings.
+ *
+ * Seven raw LED colours in a row were the whole clash: saturated blue next to
+ * saturated green next to magenta fights the calm card behind it. The hue (and
+ * with it, which stage is which) survives; chroma and lightness are pulled
+ * into one family. The exact LED colour is kept beside it as a small dot.
+ */
+function stageTone(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  if (d > 0) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  // Near-white stages stay near-white (a white LED is white), everything else
+  // lands in one chroma band at one lightness.
+  const s2 = sat < 0.06 ? 0.05 : Math.min(0.52, Math.max(0.28, sat * 0.62));
+  return `hsl(${Math.round(h * 360)}, ${Math.round(s2 * 100)}%, 72%)`;
+}
+
+/**
  * Cap label colour, decided by the cap itself.
  *
  * The cap colour is device data (the LED really shows it), so the hue stays —
  * but white text on a yellow or white stage was unreadable. One threshold on
  * perceived luminance picks near-black or white, in both themes.
  */
-function isLightColor(hex) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+function isLightColor(css) {
+  const value = String(css).trim();
+  // Tones arrive as hsl(): lightness is right there, no conversion needed.
+  const hsl = /^hsl\(\s*[\d.]+\s*,\s*[\d.]+%\s*,\s*([\d.]+)%\s*\)$/i.exec(value);
+  if (hsl) return Number(hsl[1]) > 55;
+  const m = /^#?([0-9a-f]{6})$/i.exec(value);
   if (!m) return false;
   const n = parseInt(m[1], 16);
   const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
@@ -1532,10 +1568,18 @@ function renderDpi() {
     tab.title = `第 ${index + 1} 档 — 点击选中后用下方滑杆调整`;
 
     const cap = document.createElement('div');
-    const capHex = stageColor(index);
-    cap.className = `dpi-tab-cap ${isLightColor(capHex) ? 'on-light' : 'on-dark'}`;
-    cap.style.background = capHex;
+    const ledHex = stageColor(index);
+    const tone = stageTone(ledHex);
+    cap.className = `dpi-tab-cap ${isLightColor(tone) ? 'on-light' : 'on-dark'}`;
+    cap.style.background = tone;
     cap.textContent = `DPI ${index + 1}`;
+    // The tone is for harmony; this dot is the truth — the colour the LED
+    // actually shows at this stage.
+    const led = document.createElement('span');
+    led.className = 'dpi-tab-led';
+    led.style.background = ledHex;
+    led.title = `LED 实际颜色 ${ledHex}`;
+    cap.append(led);
     if (index === active) {
       const live = document.createElement('span');
       live.className = 'dpi-tab-live';
@@ -1544,30 +1588,14 @@ function renderDpi() {
     }
     tab.append(cap);
 
+    // Plain text in every tab. An input here once painted WebView2's own white
+    // field over the accent fill; precise entry lives in the slider row now.
     const val = document.createElement('div');
     val.className = 'dpi-tab-val';
-    if (index === pick) {
-      // The precise entry point lives on the tab the user is looking at.
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.className = 'dpi-tab-input';
-      input.min = '50';
-      input.max = '26000';
-      input.step = '50';
-      input.value = String(cpi);
-      input.title = '50 – 26000 CPI，步进 50';
-      input.addEventListener('change', () => {
-        const v = Math.min(26000, Math.max(50, Math.round((Number(input.value) || 50) / 50) * 50));
-        const next = [...effectiveStages()];
-        next[index] = v;
-        edit('dpiStages', next);
-        renderDpi();
-        renderOverview();
-      });
-      val.append(input);
-    } else {
-      val.append(document.createTextNode(String(cpi)));
-    }
+    const num = document.createElement('span');
+    num.className = 'dpi-tab-num';
+    num.textContent = String(cpi);
+    val.append(num);
     if (state.snapshot?.xyIndependent) {
       const y = document.createElement('span');
       y.className = 'dpi-tab-y';
@@ -1581,10 +1609,7 @@ function renderDpi() {
       state.dpiPick = index;
       renderDpi();
     };
-    tab.addEventListener('click', (e) => {
-      if (e.target.tagName === 'INPUT') return; // typing in the value, keep focus
-      pickStage();
-    });
+    tab.addEventListener('click', pickStage);
     tab.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -1595,12 +1620,16 @@ function renderDpi() {
   });
 
   const slider = $('dpi-stage-slider');
+  const field = $('dpi-stage-input');
   slider.value = String(stages[pick] ?? 50);
-  slider.oninput = () => {
-    const tab = tabsBox.children[pick];
-    const input = tab && tab.querySelector('.dpi-tab-input');
-    if (input) input.value = slider.value;
+  field.value = String(stages[pick] ?? 50);
+  const paint = (value) => {
+    field.value = String(value);
+    const num = tabsBox.children[pick] && tabsBox.children[pick].querySelector('.dpi-tab-num');
+    if (num) num.textContent = String(value);
+    $('dpi-stage-note').textContent = `正在编辑第 ${pick + 1} 档`;
   };
+  slider.oninput = () => paint(slider.value);
   slider.onchange = () => {
     const next = [...effectiveStages()];
     next[pick] = Number(slider.value);
@@ -1608,11 +1637,19 @@ function renderDpi() {
     renderDpi();
     renderOverview();
   };
+  field.onchange = () => {
+    const v = Math.min(26000, Math.max(50, Math.round((Number(field.value) || 50) / 50) * 50));
+    const next = [...effectiveStages()];
+    next[pick] = v;
+    edit('dpiStages', next);
+    renderDpi();
+    renderOverview();
+  };
 
-  const yPart = state.snapshot?.xyIndependent
-    ? ` · Y 轴 ${state.snapshot.dpiStagesY?.[pick] ?? stages[pick]} CPI（只读）`
+  paint(stages[pick] ?? 50);
+  $('dpi-stage-y').textContent = state.snapshot?.xyIndependent
+    ? `Y 轴 ${state.snapshot.dpiStagesY?.[pick] ?? stages[pick]} CPI（只读）`
     : '';
-  $('dpi-stage-note').textContent = `正在编辑第 ${pick + 1} 档 · ${stages[pick] ?? '—'} CPI${yPart}`;
 
   const liveBtn = $('btn-stage-active');
   const isLive = pick === active;

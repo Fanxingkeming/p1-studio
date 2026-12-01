@@ -393,14 +393,22 @@ const BARS = [
   const tabs = () => document.querySelectorAll('#dpi-tabs .dpi-tab');
   check('每档一个彩色标签', tabs().length === 7, String(tabs().length));
   const cap0 = tabs()[0].querySelector('.dpi-tab-cap');
-  check('标签帽带设备颜色', !!cap0 && cap0.style.background.length > 0, cap0 && cap0.style.background);
-  // Label colour follows the cap: white on the dark fallback blue, near-black
-  // on the light fallback yellow — white-on-yellow was the unreadable case.
-  check('深色帽用白字', cap0.classList.contains('on-dark'), cap0.className);
-  check('浅色帽用深字', tabs()[2].querySelector('.dpi-tab-cap').classList.contains('on-light'));
+  // Caps are toned into one family for harmony; the LED's real colour is
+  // kept as the small dot on the cap. jsdom resolves hsl()/hex to rgb().
+  const capBg = cap0.style.background.replace(/\s/g, '');
+  check('帽底是色阶而非原色', capBg.startsWith('rgb(') && capBg !== 'rgb(47,107,255)', capBg);
+  const led0 = cap0.querySelector('.dpi-tab-led');
+  check('LED 圆点保留设备原色', !!led0 && led0.style.background.replace(/\s/g, '') === 'rgb(47,107,255)',
+    led0 && led0.style.background);
+  check('色阶统一为浅底深字', cap0.classList.contains('on-light'), cap0.className);
+  check('亮度判定：蓝为深、黄为浅',
+    window.isLightColor('#2f6bff') === false && window.isLightColor('#eab308') === true);
   check('设备当前档带「当前」徽标', !!tabs()[2].querySelector('.dpi-tab-live'));
-  check('选中档是内联输入', !!document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input'));
-  check('选中档默认是第 1 档', document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input').value === '400');
+  // Values are plain text in every tab; precise entry lives in the slider row.
+  check('档位数值是文本', tabs()[0].querySelector('.dpi-tab-num').textContent === '400',
+    tabs()[0].querySelector('.dpi-tab-num').textContent);
+  check('精确输入在滑杆行', document.getElementById('dpi-stage-input').value === '400');
+  check('滑杆行写着编辑目标', text('dpi-stage-note').includes('第 1 档'), text('dpi-stage-note'));
   check('未选中档显示数值文本', tabs()[1].querySelector('.dpi-tab-val').textContent.includes('800'),
     tabs()[1].querySelector('.dpi-tab-val').textContent);
   check('刻度滑杆存在', document.getElementById('dpi-stage-slider').value === '400');
