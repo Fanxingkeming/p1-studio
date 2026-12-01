@@ -388,15 +388,34 @@ const BARS = [
   kvRow.click();
   check('点设定行切到性能页', document.getElementById('page-performance').classList.contains('active'));
 
-  console.log('ui-smoke: 档位颜色列');
-  // A dot-in-the-corner variant was tried and rolled back on looks; the
-  // colour keeps its own column, so that is what the test locks in.
-  const dpiRows = document.querySelectorAll('#dpi-list .dpi-row');
-  check('有档位行', dpiRows.length > 0, String(dpiRows.length));
-  const colorCell = dpiRows[0].querySelector('.dpi-color');
-  check('颜色列保留', !!colorCell);
-  check('色块在列内', !!colorCell && !!colorCell.querySelector('.swatch'));
-  check('色块悬停写明只读', !!colorCell && colorCell.querySelector('.swatch').title.includes('只读'));
+  console.log('ui-smoke: 档位标签布局');
+  // Vendor-style layout: a coloured tab per stage plus one tick slider.
+  const tabs = () => document.querySelectorAll('#dpi-tabs .dpi-tab');
+  check('每档一个彩色标签', tabs().length === 7, String(tabs().length));
+  const cap0 = tabs()[0].querySelector('.dpi-tab-cap');
+  check('标签帽带设备颜色', !!cap0 && cap0.style.background.length > 0, cap0 && cap0.style.background);
+  check('设备当前档带「当前」徽标', !!tabs()[2].querySelector('.dpi-tab-live'));
+  check('选中档是内联输入', !!document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input'));
+  check('选中档默认是第 1 档', document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input').value === '400');
+  check('未选中档显示数值文本', tabs()[1].querySelector('.dpi-tab-val').textContent.includes('800'),
+    tabs()[1].querySelector('.dpi-tab-val').textContent);
+  check('刻度滑杆存在', document.getElementById('dpi-stage-slider').value === '400');
+  check('滑杆上方有刻度', !!document.querySelector('.dpi-ticks'));
+
+  tabs()[3].click();
+  check('点标签切换编辑目标', document.getElementById('dpi-stage-note').textContent.includes('第 4 档'),
+    text('dpi-stage-note'));
+  check('滑杆跟到第 4 档', document.getElementById('dpi-stage-slider').value === '1600',
+    document.getElementById('dpi-stage-slider').value);
+  const liveBtn = document.getElementById('btn-stage-active');
+  check('非当前档可设为当前', !liveBtn.disabled && liveBtn.textContent.includes('第 4 档'), liveBtn.textContent);
+  liveBtn.click();
+  check('设为当前后按钮变当前使用中', document.getElementById('btn-stage-active').textContent === '当前使用中');
+  check('新当前档出现徽标', !!tabs()[3].querySelector('.dpi-tab-live'));
+
+  console.log('ui-smoke: 指示灯卡在 DPI 页');
+  check('指示灯卡已移到 DPI 页',
+    document.getElementById('card-dpil').closest('.page').id === 'page-dpi');
 
   console.log('ui-smoke: 恢复出厂文案不再暗示有休眠开关');
   document.getElementById('btn-factory-reset').click();

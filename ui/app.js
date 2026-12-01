@@ -1458,8 +1458,26 @@ function renderOverview() {
   $('kv-ripple').textContent = draft.rippleControl ? '开' : '关';
 }
 
+/**
+ * Fallback tab colours when the device reports none. Chosen to stay apart at
+ * a glance, like the vendor driver's stage tabs.
+ */
+const STAGE_FALLBACK_COLORS = ['#2f6bff', '#22c55e', '#eab308', '#22d3ee', '#f97316', '#a855f7', '#ef4444'];
+
+function stageColor(index) {
+  return state.snapshot?.colors?.[index] ?? STAGE_FALLBACK_COLORS[index % STAGE_FALLBACK_COLORS.length];
+}
+
+/** Which stage the big slider edits. Separate from the device's active stage. */
+state.dpiPick = 0;
+
+/**
+ * The vendor layout, adapted: one coloured tab per stage, one tick slider
+ * underneath. Clicking a tab picks which stage the slider and the inline value
+ * field edit; the tab colour is the stage colour the device stores.
+ */
 function renderDpi() {
-  const list = $('dpi-list');
+  const tabsBox = $('dpi-tabs');
   const count = effectiveCount();
   const stages = effectiveStages();
   const active = effectiveStage();
@@ -1478,98 +1496,113 @@ function renderDpi() {
   select.value = String(count);
   select.onchange = () => {
     resizeStages(Number(select.value));
+    if (state.dpiPick >= Number(select.value)) state.dpiPick = Number(select.value) - 1;
     renderDpi();
     renderOverview();
     refreshApplyButton();
   };
 
-  list.innerHTML = '';
+  if (state.dpiPick >= count) state.dpiPick = Math.max(0, count - 1);
+  const pick = state.dpiPick;
 
+  tabsBox.textContent = '';
   stages.slice(0, count).forEach((cpi, index) => {
-    const row = document.createElement('div');
-    row.className = `dpi-row${index === active ? ' active' : ''}`;
+    const tab = document.createElement('div');
+    tab.className = `dpi-tab${index === pick ? ' picked' : ''}`;
+    tab.setAttribute('role', 'button');
+    tab.tabIndex = 0;
+    tab.title = `第 ${index + 1} 档 — 点击选中后用下方滑杆调整`;
 
-    const idx = document.createElement('div');
-    idx.className = 'dpi-idx';
-    idx.textContent = index + 1;
-
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.className = 'dpi-input';
-    input.min = '50';
-    input.max = '26000';
-    input.step = '50';
-    input.value = String(cpi);
-    input.title = '50 – 26000 CPI，步进 50';
-    // The X and Y axes are stored separately in the same record. They are
-    // normally identical; when they are not, show it rather than pretending
-    // the mouse only has one sensitivity.
-    const xCell = document.createElement('div');
-    xCell.className = 'dpi-xy';
-    xCell.append(input);
-    if (state.snapshot?.xyIndependent) {
-      const yTag = document.createElement('span');
-      yTag.className = 'dpi-y';
-      yTag.textContent = `× ${state.snapshot.dpiStagesY?.[index] ?? cpi}`;
-      yTag.title = '该档的 Y 轴 CPI（只读：本应用只写 X/Y 相同的档位）';
-      xCell.append(yTag);
-    }
-    input.addEventListener('change', () => {
-      const value = Math.min(26000, Math.max(50, Math.round((Number(input.value) || 50) / 50) * 50));
-      input.value = String(value);
-      const next = [...effectiveStages()];
-      next[index] = value;
-      edit('dpiStages', next);
-      renderDpi();
-      renderOverview();
-    });
-
-    const slider = document.createElement('input');
-    slider.type = 'range';
-    slider.className = 'dpi-slider';
-    slider.min = '50';
-    slider.max = '26000';
-    slider.step = '50';
-    slider.value = String(cpi);
-    slider.addEventListener('input', () => {
-      input.value = slider.value;
-    });
-    slider.addEventListener('change', () => {
-      const next = [...effectiveStages()];
-      next[index] = Number(slider.value);
-      edit('dpiStages', next);
-      renderDpi();
-      renderOverview();
-    });
-
-    // Kept as its own column. A dot-in-the-corner variant was tried and
-    // looked worse — the colour block reads as part of the row, not as a
-    // caption, even though it stays read-only.
-    const colorCell = document.createElement('div');
-    colorCell.className = 'dpi-color';
-    const hex = state.snapshot?.colors?.[index] ?? '#000000';
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = hex;
-    swatch.title = `设备中的档位颜色 ${hex}（只读）`;
-    colorCell.append(swatch, document.createTextNode(hex.slice(1).toUpperCase()));
-
-    const action = document.createElement(index === active ? 'span' : 'button');
+    const cap = document.createElement('div');
+    cap.className = 'dpi-tab-cap';
+    cap.style.background = stageColor(index);
+    cap.textContent = `DPI ${index + 1}`;
     if (index === active) {
-      action.className = 'dpi-badge';
-      action.textContent = '当前使用';
-    } else {
-      action.className = 'btn dpi-btn';
-      action.textContent = '设为当前';
-      action.addEventListener('click', () => {
-        edit('activeStage', index);
-        renderDpi();
-      });
+      const live = document.createElement('span');
+      live.className = 'dpi-tab-live';
+      live.textContent = '当前';
+      cap.append(live);
     }
+    tab.append(cap);
 
-    row.append(idx, xCell, slider, colorCell, action);
-    list.append(row);
+    const val = document.createElement('div');
+    val.className = 'dpi-tab-val';
+    if (index === pick) {
+      // The precise entry point lives on the tab the user is looking at.
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'dpi-tab-input';
+      input.min = '50';
+      input.max = '26000';
+      input.step = '50';
+      input.value = String(cpi);
+      input.title = '50 – 26000 CPI，步进 50';
+      input.addEventListener('change', () => {
+        const v = Math.min(26000, Math.max(50, Math.round((Number(input.value) || 50) / 50) * 50));
+        const next = [...effectiveStages()];
+        next[index] = v;
+        edit('dpiStages', next);
+        renderDpi();
+        renderOverview();
+      });
+      val.append(input);
+    } else {
+      val.append(document.createTextNode(String(cpi)));
+    }
+    if (state.snapshot?.xyIndependent) {
+      const y = document.createElement('span');
+      y.className = 'dpi-tab-y';
+      y.textContent = `× ${state.snapshot.dpiStagesY?.[index] ?? cpi}`;
+      y.title = '该档的 Y 轴 CPI（只读：本应用只写 X/Y 相同的档位）';
+      val.append(y);
+    }
+    tab.append(val);
+
+    const pickStage = () => {
+      state.dpiPick = index;
+      renderDpi();
+    };
+    tab.addEventListener('click', (e) => {
+      if (e.target.tagName === 'INPUT') return; // typing in the value, keep focus
+      pickStage();
+    });
+    tab.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        pickStage();
+      }
+    });
+    tabsBox.append(tab);
   });
+
+  const slider = $('dpi-stage-slider');
+  slider.value = String(stages[pick] ?? 50);
+  slider.oninput = () => {
+    const tab = tabsBox.children[pick];
+    const input = tab && tab.querySelector('.dpi-tab-input');
+    if (input) input.value = slider.value;
+  };
+  slider.onchange = () => {
+    const next = [...effectiveStages()];
+    next[pick] = Number(slider.value);
+    edit('dpiStages', next);
+    renderDpi();
+    renderOverview();
+  };
+
+  const yPart = state.snapshot?.xyIndependent
+    ? ` · Y 轴 ${state.snapshot.dpiStagesY?.[pick] ?? stages[pick]} CPI（只读）`
+    : '';
+  $('dpi-stage-note').textContent = `正在编辑第 ${pick + 1} 档 · ${stages[pick] ?? '—'} CPI${yPart}`;
+
+  const liveBtn = $('btn-stage-active');
+  const isLive = pick === active;
+  liveBtn.disabled = state.busy || !state.online || isLive;
+  liveBtn.textContent = isLive ? '当前使用中' : `把第 ${pick + 1} 档设为当前`;
+  liveBtn.onclick = () => {
+    edit('activeStage', pick);
+    renderDpi();
+  };
 }
 
 // ── button assignment ───────────────────────────────────────────────────

@@ -202,16 +202,30 @@
     <section class="page" id="page-dpi">
       <div class="card" id="card-dpi">
         <div class="card-head">
-          <h3>DPI 档位</h3>
-          <span class="note">共 <b id="dpi-count">—</b> 档 · 步进 50 CPI · 上限 26000</span>
-        </div>
-        <div class="field">
-          <label for="in-stage-count">按 DPI 键循环几档</label>
-          <div class="field-control">
+          <h3>DPI 调节</h3>
+          <div class="row">
+            <span class="note">共 <b id="dpi-count">—</b> 档 · 步进 50 CPI</span>
+            <label class="note" for="in-stage-count">DPI 档位数</label>
             <select id="in-stage-count"></select>
           </div>
         </div>
-        <div id="dpi-list" class="dpi-list"></div>
+        <!-- Layout follows the vendor driver: one coloured tab per stage, one
+             big tick slider underneath. The tab colour is the stage colour the
+             device itself stores. -->
+        <div class="dpi-tabs" id="dpi-tabs"></div>
+        <div class="dpi-rail">
+          <span class="dpi-rail-end">50</span>
+          <div class="dpi-rail-track">
+            <div class="dpi-ticks" aria-hidden="true"></div>
+            <input type="range" id="dpi-stage-slider" min="50" max="26000" step="50"
+                   value="800" aria-label="调整所选档位的 CPI" />
+          </div>
+          <span class="dpi-rail-end">26000</span>
+        </div>
+        <div class="dpi-stage-foot">
+          <span class="note" id="dpi-stage-note">—</span>
+          <button class="btn ghost" id="btn-stage-active" disabled>把第 1 档设为当前</button>
+        </div>
         <div class="card-actions">
           <button class="pending" type="button" id="pending-dpi" aria-expanded="false" aria-controls="diff-dpi" title="查看会写入哪些值">无未应用改动</button>
           <span class="write-stamp" id="stamp-dpi"></span>
@@ -219,6 +233,52 @@
           <button class="btn primary" id="btn-dpi-apply" disabled>应用</button>
         </div>
         <ul class="diff-list hidden" id="diff-dpi"></ul>
+      </div>
+      <div class="card" id="card-dpil">
+        <div class="card-head">
+          <h3>DPI 指示灯（滚轮灯）</h3>
+          <span class="chip">0x4C–0x52</span>
+        </div>
+        <p class="sub">这颗鼠标唯一会亮的灯就是滚轮，也就是这里控制的 DPI 指示灯。</p>
+        <div class="field">
+          <label for="in-dpil-mode">灯效模式</label>
+          <div class="field-control">
+            <select id="in-dpil-mode">
+              <option value="0">关闭</option>
+              <option value="1">常亮</option>
+              <option value="2">呼吸</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="in-dpil-bright">亮度</label>
+          <div class="field-control">
+            <input id="in-dpil-bright" type="range" min="1" max="10" step="1" value="5" />
+            <output id="out-dpil-bright">5</output>
+          </div>
+        </div>
+        <div class="field">
+          <label for="in-dpil-speed">呼吸速度</label>
+          <div class="field-control">
+            <input id="in-dpil-speed" type="range" min="1" max="5" step="1" value="3" />
+            <output id="out-dpil-speed">3</output>
+          </div>
+        </div>
+        <details class="why">
+          <summary>设计依据：两个字节要一起写，亮度是非线性映射</summary>
+          <p class="note">
+            鼠标上指示当前 DPI 档位的那颗灯。模式和总开关是两个字节（<code>0x4C</code> 与 <code>0x52</code>），写入时必须一起动 —— 只改模式、不动开关，灯还是不亮。
+            亮度不是线性刻度：滑杆 1–10 档经厂商对照表映射到字节（<code>0x10 / 0x1E×n / 0x80 / 0xE6 / 0xFF</code>）。
+            地址与编码来自同一闪存布局的 CompX 方案驱动，字节布局已在本机核对。
+          </p>
+        </details>
+        <div class="card-actions">
+          <button class="pending" type="button" id="pending-dpil" aria-expanded="false" aria-controls="diff-dpil" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-dpil"></span>
+          <button class="btn ghost" id="btn-dpil-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-dpil-apply" disabled>应用</button>
+        </div>
+        <ul class="diff-list hidden" id="diff-dpil"></ul>
       </div>
       <div class="card">
         <h3>说明</h3>
@@ -315,53 +375,6 @@
           <button class="btn primary" id="btn-sensor-apply" disabled>应用</button>
         </div>
         <ul class="diff-list hidden" id="diff-sensor"></ul>
-      </div>
-
-      <div class="card" id="card-dpil">
-        <div class="card-head">
-          <h3>DPI 指示灯（滚轮灯）</h3>
-          <span class="chip">0x4C–0x52</span>
-        </div>
-        <p class="sub">这颗鼠标唯一会亮的灯就是滚轮，也就是这里控制的 DPI 指示灯。</p>
-        <div class="field">
-          <label for="in-dpil-mode">灯效模式</label>
-          <div class="field-control">
-            <select id="in-dpil-mode">
-              <option value="0">关闭</option>
-              <option value="1">常亮</option>
-              <option value="2">呼吸</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="in-dpil-bright">亮度</label>
-          <div class="field-control">
-            <input id="in-dpil-bright" type="range" min="1" max="10" step="1" value="5" />
-            <output id="out-dpil-bright">5</output>
-          </div>
-        </div>
-        <div class="field">
-          <label for="in-dpil-speed">呼吸速度</label>
-          <div class="field-control">
-            <input id="in-dpil-speed" type="range" min="1" max="5" step="1" value="3" />
-            <output id="out-dpil-speed">3</output>
-          </div>
-        </div>
-        <details class="why">
-          <summary>设计依据：两个字节要一起写，亮度是非线性映射</summary>
-          <p class="note">
-            鼠标上指示当前 DPI 档位的那颗灯。模式和总开关是两个字节（<code>0x4C</code> 与 <code>0x52</code>），写入时必须一起动 —— 只改模式、不动开关，灯还是不亮。
-            亮度不是线性刻度：滑杆 1–10 档经厂商对照表映射到字节（<code>0x10 / 0x1E×n / 0x80 / 0xE6 / 0xFF</code>）。
-            地址与编码来自同一闪存布局的 CompX 方案驱动，字节布局已在本机核对。
-          </p>
-        </details>
-        <div class="card-actions">
-          <button class="pending" type="button" id="pending-dpil" aria-expanded="false" aria-controls="diff-dpil" title="查看会写入哪些值">无未应用改动</button>
-          <span class="write-stamp" id="stamp-dpil"></span>
-          <button class="btn ghost" id="btn-dpil-revert" disabled>撤销</button>
-          <button class="btn primary" id="btn-dpil-apply" disabled>应用</button>
-        </div>
-        <ul class="diff-list hidden" id="diff-dpil"></ul>
       </div>
 
       <div class="card">
