@@ -192,6 +192,16 @@
 
 .hidden { display: none !important; }
 
+/* Keyboard users get the same "where am I" cue the mouse gets from :hover —
+   the app is a keyboard-tab-heavy form and had no focus ring at all. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: .375rem;
+}
+.nav-item:focus-visible,
+.theme-switch button:focus-visible { outline-offset: -2px; }
+
 html, body {
   margin: 0;
   height: 100%;
@@ -232,8 +242,13 @@ html, body {
   filter: var(--logo-filter);
 }
 
-.brand-text { display: flex; flex-direction: column; line-height: 1.25; }
-.brand-text strong { font-size: 14px; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+/* One line, clipped — a wrapped brand block is taller than the logo and pushes
+   the whole rail down. The full name lives in the `title` attribute. */
+.brand-text strong {
+  font-size: 13.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* The device name is filled in at runtime and can be long ("玄熊猫 · P1 Pro
    Max"); the rail is narrow, so clip it rather than let it wrap the layout. */
 .brand-text span {
@@ -356,7 +371,16 @@ html, body {
 .banner .btn { padding: 5px 12px; font-size: 12.5px; }
 .banner .btn.hidden { display: none; }
 
-.page { display: none; margin-top: 18px; overflow-y: auto; padding-right: 4px; }
+/* `stable` reserves the gutter, so switching from a short page (概览) to a long
+   one (性能) does not shift every card 10 px sideways. */
+.page {
+  display: none;
+  margin-top: 18px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
 .page.active { display: block; }
 
 .page::-webkit-scrollbar { width: 10px; }
@@ -397,13 +421,24 @@ html, body {
 .card-head h3 { margin: 0; }
 
 .grid.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-@media (max-width: 900px) { .grid.two { grid-template-columns: 1fr; } }
+/* The cards inside the grid already sit 14 px apart; their own bottom margin
+   would add a second 14 px under the row, so the grid's foot never lines up
+   with a single-column card below it. */
+.grid.two > .card { margin-bottom: 0; }
+/* The breakpoint is on the viewport, but the content column is 260 px narrower
+   (208 px rail + 52 px padding). 900 px folded at 640 px of content, where two
+   320 px columns still had to shrink; 1100 px folds when the column really is
+   too narrow. */
+@media (max-width: 1100px) { .grid.two { grid-template-columns: 1fr; } }
 
 /* ── device card ──────────────────────────────────────── */
 
 .device-card {
   display: grid;
-  grid-template-columns: 132px 1fr;
+  /* The art column has to be able to grow for the registered keyboards: their
+     renders are 2.3–2.9 : 1, so at a 132 px column the image kept its own
+     240 px width and painted over the device name. */
+  grid-template-columns: minmax(132px, 168px) minmax(0, 1fr);
   gap: 18px;
   align-items: center;
   background:
@@ -419,7 +454,7 @@ html, body {
    image scales proportionally inside it. */
 .device-img {
   max-height: 176px;
-  max-width: 240px;
+  max-width: 100%;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -539,7 +574,7 @@ html, body {
   border-radius: 999px;
   background: var(--card-bg);
   border: 1px solid var(--hairline);
-  color: var(--muted);
+  color: var(--text-dim);
   white-space: nowrap;
 }
 
@@ -556,7 +591,7 @@ html, body {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-dim);
 }
 /* The native swatch is the clearest control here, so keep it but strip the
    chrome the OS draws around it. */
@@ -676,7 +711,7 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
 .macro-head input {
   flex: 1 1 auto;
   min-width: 0;
-  background: var(--field-bg);
+  background: var(--input-bg);
   color: var(--text);
   border: 1px solid var(--hairline);
   border-radius: .45rem;
@@ -698,7 +733,7 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
 }
 .macro-step input[type="number"] {
   width: 100%;
-  background: var(--field-bg);
+  background: var(--input-bg);
   color: var(--text);
   border: 1px solid var(--hairline);
   border-radius: .4rem;
