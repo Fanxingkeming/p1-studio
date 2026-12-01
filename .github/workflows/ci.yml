@@ -38,3 +38,11 @@ jobs:
 
       - name: Frontend diagnostic test
         run: node tests/poke-verdict.test.js
+
+      # Loads the real index.html + app.js in jsdom and checks the inline apply
+      # bars: counts per card, scoped patches, revert. jsdom is installed here
+      # only (never committed), so the test skips on a clean checkout.
+      - name: UI smoke test
+        run: |
+          npm install --no-save jsdom
+          node tests/ui-smoke.test.js
