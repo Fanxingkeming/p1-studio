@@ -209,29 +209,7 @@
             <select id="in-stage-count"></select>
           </div>
         </div>
-        <!-- Layout follows the vendor driver: one coloured tab per stage, one
-             big tick slider underneath. The tab colour is the stage colour the
-             device itself stores. -->
-        <div class="dpi-tabs" id="dpi-tabs"></div>
-        <div class="dpi-rail">
-          <span class="dpi-rail-end">50</span>
-          <div class="dpi-rail-track">
-            <div class="dpi-ticks" aria-hidden="true"></div>
-            <input type="range" id="dpi-stage-slider" min="50" max="26000" step="50"
-                   value="800" aria-label="调整所选档位的 CPI" />
-          </div>
-          <span class="dpi-rail-end">26000</span>
-        </div>
-        <div class="dpi-stage-foot">
-          <div class="dpi-stage-edit">
-            <span class="note" id="dpi-stage-note">—</span>
-            <input type="number" id="dpi-stage-input" min="50" max="26000" step="50" value="800"
-                   aria-label="所选档位的 CPI 数值" />
-            <span class="note">CPI</span>
-            <span class="note" id="dpi-stage-y"></span>
-          </div>
-          <button class="btn ghost" id="btn-stage-active" disabled>把第 1 档设为当前</button>
-        </div>
+        <div class="dpi-cards" id="dpi-cards"></div>
         <div class="card-actions">
           <button class="pending" type="button" id="pending-dpi" aria-expanded="false" aria-controls="diff-dpi" title="查看会写入哪些值">无未应用改动</button>
           <span class="write-stamp" id="stamp-dpi"></span>

@@ -388,42 +388,34 @@ const BARS = [
   kvRow.click();
   check('点设定行切到性能页', document.getElementById('page-performance').classList.contains('active'));
 
-  console.log('ui-smoke: 档位标签布局');
-  // Vendor-style layout: a coloured tab per stage plus one tick slider.
-  const tabs = () => document.querySelectorAll('#dpi-tabs .dpi-tab');
-  check('每档一个彩色标签', tabs().length === 7, String(tabs().length));
-  const cap0 = tabs()[0].querySelector('.dpi-tab-cap');
-  // Caps are toned into one family for harmony; the LED's real colour is
-  // kept as the small dot on the cap. jsdom resolves hsl()/hex to rgb().
-  const capBg = cap0.style.background.replace(/\s/g, '');
-  check('帽底是色阶而非原色', capBg.startsWith('rgb(') && capBg !== 'rgb(47,107,255)', capBg);
-  const led0 = cap0.querySelector('.dpi-tab-led');
-  check('LED 圆点保留设备原色', !!led0 && led0.style.background.replace(/\s/g, '') === 'rgb(47,107,255)',
-    led0 && led0.style.background);
-  check('色阶统一为浅底深字', cap0.classList.contains('on-light'), cap0.className);
-  check('亮度判定：蓝为深、黄为浅',
-    window.isLightColor('#2f6bff') === false && window.isLightColor('#eab308') === true);
-  check('设备当前档带「当前」徽标', !!tabs()[2].querySelector('.dpi-tab-live'));
-  // Values are plain text in every tab; precise entry lives in the slider row.
-  check('档位数值是文本', tabs()[0].querySelector('.dpi-tab-num').textContent === '400',
-    tabs()[0].querySelector('.dpi-tab-num').textContent);
-  check('精确输入在滑杆行', document.getElementById('dpi-stage-input').value === '400');
-  check('滑杆行写着编辑目标', text('dpi-stage-note').includes('第 1 档'), text('dpi-stage-note'));
-  check('未选中档显示数值文本', tabs()[1].querySelector('.dpi-tab-val').textContent.includes('800'),
-    tabs()[1].querySelector('.dpi-tab-val').textContent);
-  check('刻度滑杆存在', document.getElementById('dpi-stage-slider').value === '400');
-  check('滑杆上方有刻度', !!document.querySelector('.dpi-ticks'));
+  console.log('ui-smoke: DPI 档位卡片（ATK 式）');
+  // ATK-HUB's own stylesheet: neutral card per stage, brand border on the
+  // active one, each card carrying its own slider and number field.
+  const cards = () => document.querySelectorAll('#dpi-cards .dpi-card');
+  check('每档一张卡片', cards().length === 7, String(cards().length));
+  check('当前档高亮描边', cards()[2].classList.contains('current'));
+  check('当前档带「当前」徽标', !!cards()[2].querySelector('.dpi-card-live'));
+  check('非当前档是设为当前按钮', !!cards()[0].querySelector('.dpi-card-btn'));
+  const chip0 = cards()[0].querySelector('.dpi-tab-chip');
+  check('LED 色片保留设备原色', chip0 && chip0.style.background.replace(/\s/g, '') === 'rgb(47,107,255)',
+    chip0 && chip0.style.background);
+  check('卡片底色不是原色', !cards()[0].style.background, cards()[0].style.background);
 
-  tabs()[3].click();
-  check('点标签切换编辑目标', document.getElementById('dpi-stage-note').textContent.includes('第 4 档'),
-    text('dpi-stage-note'));
-  check('滑杆跟到第 4 档', document.getElementById('dpi-stage-slider').value === '1600',
-    document.getElementById('dpi-stage-slider').value);
-  const liveBtn = document.getElementById('btn-stage-active');
-  check('非当前档可设为当前', !liveBtn.disabled && liveBtn.textContent.includes('第 4 档'), liveBtn.textContent);
-  liveBtn.click();
-  check('设为当前后按钮变当前使用中', document.getElementById('btn-stage-active').textContent === '当前使用中');
-  check('新当前档出现徽标', !!tabs()[3].querySelector('.dpi-tab-live'));
+  const f3 = cards()[3].querySelector('.dpi-card-num');
+  check('每卡自带数值框', f3.value === '1600', f3.value);
+  check('每卡自带滑杆', cards()[3].querySelector('.dpi-range').value === '1600');
+  f3.value = '2400';
+  f3.dispatchEvent(new window.Event('change'));
+  check('改数值进入待应用', text('pending-dpi') === '1 项未应用', text('pending-dpi'));
+  document.getElementById('pending-dpi').click();
+  check('差异显示新值', document.getElementById('diff-dpi').textContent.includes('2400'),
+    document.getElementById('diff-dpi').textContent.trim());
+
+  const goBtn = cards()[3].querySelector('.dpi-card-btn');
+  check('第 4 档可设为当前', !!goBtn);
+  goBtn.click();
+  check('设为当前后卡片高亮', cards()[3].classList.contains('current'));
+  check('原当前档取消徽标', !cards()[2].querySelector('.dpi-card-live'));
 
   console.log('ui-smoke: 指示灯卡在 DPI 页');
   check('指示灯卡已移到 DPI 页',

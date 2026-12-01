@@ -1468,45 +1468,6 @@ function stageColor(index) {
   return state.snapshot?.colors?.[index] ?? STAGE_FALLBACK_COLORS[index % STAGE_FALLBACK_COLORS.length];
 }
 
-/**
- * The same colour as a tone that can sit next to six siblings.
- *
- * Seven raw LED colours in a row were the whole clash: saturated blue next to
- * saturated green next to magenta fights the calm card behind it. The hue (and
- * with it, which stage is which) survives; chroma and lightness are pulled
- * into one family. The exact LED colour is kept beside it as a small dot.
- */
-function stageTone(hex) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
-  if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  const r = ((n >> 16) & 255) / 255;
-  const g = ((n >> 8) & 255) / 255;
-  const b = (n & 255) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const d = max - min;
-  const l = (max + min) / 2;
-  let h = 0;
-  if (d > 0) {
-    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
-    else if (max === g) h = ((b - r) / d + 2) / 6;
-    else h = ((r - g) / d + 4) / 6;
-  }
-  const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-  // Near-white stages stay near-white (a white LED is white), everything else
-  // lands in one chroma band at one lightness.
-  const s2 = sat < 0.06 ? 0.05 : Math.min(0.52, Math.max(0.28, sat * 0.62));
-  return `hsl(${Math.round(h * 360)}, ${Math.round(s2 * 100)}%, 72%)`;
-}
-
-/**
- * Cap label colour, decided by the cap itself.
- *
- * The cap colour is device data (the LED really shows it), so the hue stays —
- * but white text on a yellow or white stage was unreadable. One threshold on
- * perceived luminance picks near-black or white, in both themes.
- */
 function isLightColor(css) {
   const value = String(css).trim();
   // Tones arrive as hsl(): lightness is right there, no conversion needed.
@@ -1522,16 +1483,14 @@ function isLightColor(css) {
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2] > 0.45;
 }
 
-/** Which stage the big slider edits. Separate from the device's active stage. */
-state.dpiPick = 0;
-
 /**
- * The vendor layout, adapted: one coloured tab per stage, one tick slider
- * underneath. Clicking a tab picks which stage the slider and the inline value
- * field edit; the tab colour is the stage colour the device stores.
+ * ATK-HUB layout, taken from its own stylesheet (dpi-item / dpi-item-active):
+ * one neutral card per stage, each carrying its own slider and number field,
+ * the active stage marked by a brand-coloured border. No rainbow anywhere —
+ * colour lives in a small LED chip, like Synapse's designated-colour swatch.
  */
 function renderDpi() {
-  const tabsBox = $('dpi-tabs');
+  const cardsBox = $('dpi-cards');
   const count = effectiveCount();
   const stages = effectiveStages();
   const active = effectiveStage();
@@ -1550,115 +1509,91 @@ function renderDpi() {
   select.value = String(count);
   select.onchange = () => {
     resizeStages(Number(select.value));
-    if (state.dpiPick >= Number(select.value)) state.dpiPick = Number(select.value) - 1;
     renderDpi();
     renderOverview();
     refreshApplyButton();
   };
 
-  if (state.dpiPick >= count) state.dpiPick = Math.max(0, count - 1);
-  const pick = state.dpiPick;
-
-  tabsBox.textContent = '';
+  cardsBox.textContent = '';
   stages.slice(0, count).forEach((cpi, index) => {
-    const tab = document.createElement('div');
-    tab.className = `dpi-tab${index === pick ? ' picked' : ''}`;
-    tab.setAttribute('role', 'button');
-    tab.tabIndex = 0;
-    tab.title = `第 ${index + 1} 档 — 点击选中后用下方滑杆调整`;
+    const card = document.createElement('div');
+    card.className = `dpi-card${index === active ? ' current' : ''}`;
 
-    const cap = document.createElement('div');
+    // Title row: stage label + LED chip; the right side is either the
+    // "current" pill or the button that makes this stage current.
+    const title = document.createElement('div');
+    title.className = 'dpi-card-title';
+    const label = document.createElement('span');
+    label.className = 'dpi-card-label';
+    label.textContent = `DPI ${index + 1}`;
     const ledHex = stageColor(index);
-    const tone = stageTone(ledHex);
-    cap.className = `dpi-tab-cap ${isLightColor(tone) ? 'on-light' : 'on-dark'}`;
-    cap.style.background = tone;
-    cap.textContent = `DPI ${index + 1}`;
-    // The tone is for harmony; this dot is the truth — the colour the LED
-    // actually shows at this stage.
-    const led = document.createElement('span');
-    led.className = 'dpi-tab-led';
-    led.style.background = ledHex;
-    led.title = `LED 实际颜色 ${ledHex}`;
-    cap.append(led);
+    const chip = document.createElement('span');
+    chip.className = `dpi-tab-chip ${isLightColor(ledHex) ? 'on-light' : 'on-dark'}`;
+    chip.style.background = ledHex;
+    chip.title = `LED 实际颜色 ${ledHex}`;
+    title.append(label, chip);
+
     if (index === active) {
       const live = document.createElement('span');
-      live.className = 'dpi-tab-live';
+      live.className = 'dpi-card-live';
       live.textContent = '当前';
-      cap.append(live);
+      title.append(live);
+    } else {
+      const go = document.createElement('button');
+      go.className = 'dpi-card-btn';
+      go.type = 'button';
+      go.textContent = '设为当前';
+      go.disabled = state.busy || !state.online;
+      go.addEventListener('click', () => {
+        edit('activeStage', index);
+        renderDpi();
+      });
+      title.append(go);
     }
-    tab.append(cap);
+    card.append(title);
 
-    // Plain text in every tab. An input here once painted WebView2's own white
-    // field over the accent fill; precise entry lives in the slider row now.
-    const val = document.createElement('div');
-    val.className = 'dpi-tab-val';
-    const num = document.createElement('span');
-    num.className = 'dpi-tab-num';
-    num.textContent = String(cpi);
-    val.append(num);
-    if (state.snapshot?.xyIndependent) {
-      const y = document.createElement('span');
-      y.className = 'dpi-tab-y';
-      y.textContent = `× ${state.snapshot.dpiStagesY?.[index] ?? cpi}`;
-      y.title = '该档的 Y 轴 CPI（只读：本应用只写 X/Y 相同的档位）';
-      val.append(y);
-    }
-    tab.append(val);
-
-    const pickStage = () => {
-      state.dpiPick = index;
+    // Content row: this card edits its own stage — no shared slider to aim.
+    const content = document.createElement('div');
+    content.className = 'dpi-card-content';
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'dpi-range';
+    slider.min = '50';
+    slider.max = '26000';
+    slider.step = '50';
+    slider.value = String(cpi);
+    slider.setAttribute('aria-label', `第 ${index + 1} 档 CPI`);
+    const field = document.createElement('input');
+    field.type = 'number';
+    field.className = 'dpi-card-num';
+    field.min = '50';
+    field.max = '26000';
+    field.step = '50';
+    field.value = String(cpi);
+    field.setAttribute('aria-label', `第 ${index + 1} 档 CPI 数值`);
+    const commitValue = (raw) => {
+      const v = Math.min(26000, Math.max(50, Math.round((Number(raw) || 50) / 50) * 50));
+      const next = [...effectiveStages()];
+      next[index] = v;
+      edit('dpiStages', next);
       renderDpi();
+      renderOverview();
     };
-    tab.addEventListener('click', pickStage);
-    tab.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        pickStage();
-      }
-    });
-    tabsBox.append(tab);
+    slider.addEventListener('input', () => { field.value = slider.value; });
+    slider.addEventListener('change', () => commitValue(slider.value));
+    field.addEventListener('change', () => commitValue(field.value));
+    content.append(slider, field);
+    card.append(content);
+
+    if (state.snapshot?.xyIndependent) {
+      const y = document.createElement('div');
+      y.className = 'dpi-card-y';
+      y.textContent = `Y 轴 ${state.snapshot.dpiStagesY?.[index] ?? cpi} CPI（只读：本应用只写 X/Y 相同的档位）`;
+      card.append(y);
+    }
+
+    cardsBox.append(card);
   });
-
-  const slider = $('dpi-stage-slider');
-  const field = $('dpi-stage-input');
-  slider.value = String(stages[pick] ?? 50);
-  field.value = String(stages[pick] ?? 50);
-  const paint = (value) => {
-    field.value = String(value);
-    const num = tabsBox.children[pick] && tabsBox.children[pick].querySelector('.dpi-tab-num');
-    if (num) num.textContent = String(value);
-    $('dpi-stage-note').textContent = `正在编辑第 ${pick + 1} 档`;
-  };
-  slider.oninput = () => paint(slider.value);
-  slider.onchange = () => {
-    const next = [...effectiveStages()];
-    next[pick] = Number(slider.value);
-    edit('dpiStages', next);
-    renderDpi();
-    renderOverview();
-  };
-  field.onchange = () => {
-    const v = Math.min(26000, Math.max(50, Math.round((Number(field.value) || 50) / 50) * 50));
-    const next = [...effectiveStages()];
-    next[pick] = v;
-    edit('dpiStages', next);
-    renderDpi();
-    renderOverview();
-  };
-
-  paint(stages[pick] ?? 50);
-  $('dpi-stage-y').textContent = state.snapshot?.xyIndependent
-    ? `Y 轴 ${state.snapshot.dpiStagesY?.[pick] ?? stages[pick]} CPI（只读）`
-    : '';
-
-  const liveBtn = $('btn-stage-active');
-  const isLive = pick === active;
-  liveBtn.disabled = state.busy || !state.online || isLive;
-  liveBtn.textContent = isLive ? '当前使用中' : `把第 ${pick + 1} 档设为当前`;
-  liveBtn.onclick = () => {
-    edit('activeStage', pick);
-    renderDpi();
-  };
 }
 
 // ── button assignment ───────────────────────────────────────────────────
