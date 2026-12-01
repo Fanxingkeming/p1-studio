@@ -918,11 +918,14 @@ details.why .note:first-of-type { margin-top: 4px; }
 .dpi-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dpi-tab.picked {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-glow, rgba(210, 160, 90, .35));
+  /* Soft warm halo instead of a hard 2px glow: the accent fill on the value
+     box already marks the pick, and two loud signals fought each other. */
+  box-shadow: 0 4px 14px -6px rgba(255, 105, 0, .35);
 }
 
 /* The cap is the stage colour the device stores — the whole reason this
-   layout reads better than a table row. */
+   layout reads better than a table row. The hue is data (it is what the LED
+   shows), so it is never adjusted here; only the text on top of it is. */
 .dpi-tab-cap {
   display: flex;
   align-items: center;
@@ -931,18 +934,21 @@ details.why .note:first-of-type { margin-top: 4px; }
   padding: 6px 8px;
   font-size: 12px;
   font-weight: 700;
-  color: #fff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+  /* Edge + depth so a near-white cap still reads as a block on a light card. */
+  box-shadow: inset 0 -12px 18px -14px rgba(0, 0, 0, .3), inset 0 0 0 1px rgba(0, 0, 0, .08);
 }
+.dpi-tab-cap.on-dark { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+.dpi-tab-cap.on-light { color: rgba(28, 22, 12, .88); text-shadow: none; }
+
 .dpi-tab-live {
   font-size: 9.5px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, .38);
-  color: #fff;
   text-shadow: none;
 }
+.dpi-tab-cap.on-dark .dpi-tab-live { background: rgba(0, 0, 0, .38); color: #fff; }
+.dpi-tab-cap.on-light .dpi-tab-live { background: rgba(28, 22, 12, .16); color: rgba(28, 22, 12, .85); }
 
 .dpi-tab-val {
   display: flex;
@@ -954,7 +960,7 @@ details.why .note:first-of-type { margin-top: 4px; }
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  background: var(--card-bg);
+  background: var(--chip-bg);
 }
 .dpi-tab.picked .dpi-tab-val {
   background: var(--accent);
@@ -964,6 +970,10 @@ details.why .note:first-of-type { margin-top: 4px; }
 .dpi-tab-input {
   width: 58px;
   border: 0;
+  /* WebView2 otherwise paints its own light slab over the value box, which
+     is what turned the picked tab's accent fill into a white rectangle. */
+  appearance: none;
+  -webkit-appearance: none;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -991,10 +1001,10 @@ details.why .note:first-of-type { margin-top: 4px; }
   margin-bottom: 2px;
   background-image: repeating-linear-gradient(
     to right,
-    var(--text-faint) 0 1px,
+    var(--hairline) 0 1px,
     transparent 1px calc(100% / 29)
   );
-  opacity: .55;
+  opacity: .8;
 }
 #dpi-stage-slider { width: 100%; accent-color: var(--accent); }
 

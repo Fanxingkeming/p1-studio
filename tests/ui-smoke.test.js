@@ -394,6 +394,10 @@ const BARS = [
   check('每档一个彩色标签', tabs().length === 7, String(tabs().length));
   const cap0 = tabs()[0].querySelector('.dpi-tab-cap');
   check('标签帽带设备颜色', !!cap0 && cap0.style.background.length > 0, cap0 && cap0.style.background);
+  // Label colour follows the cap: white on the dark fallback blue, near-black
+  // on the light fallback yellow — white-on-yellow was the unreadable case.
+  check('深色帽用白字', cap0.classList.contains('on-dark'), cap0.className);
+  check('浅色帽用深字', tabs()[2].querySelector('.dpi-tab-cap').classList.contains('on-light'));
   check('设备当前档带「当前」徽标', !!tabs()[2].querySelector('.dpi-tab-live'));
   check('选中档是内联输入', !!document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input'));
   check('选中档默认是第 1 档', document.querySelector('#dpi-tabs .dpi-tab.picked .dpi-tab-input').value === '400');

@@ -1468,6 +1468,24 @@ function stageColor(index) {
   return state.snapshot?.colors?.[index] ?? STAGE_FALLBACK_COLORS[index % STAGE_FALLBACK_COLORS.length];
 }
 
+/**
+ * Cap label colour, decided by the cap itself.
+ *
+ * The cap colour is device data (the LED really shows it), so the hue stays —
+ * but white text on a yellow or white stage was unreadable. One threshold on
+ * perceived luminance picks near-black or white, in both themes.
+ */
+function isLightColor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2] > 0.45;
+}
+
 /** Which stage the big slider edits. Separate from the device's active stage. */
 state.dpiPick = 0;
 
@@ -1514,8 +1532,9 @@ function renderDpi() {
     tab.title = `第 ${index + 1} 档 — 点击选中后用下方滑杆调整`;
 
     const cap = document.createElement('div');
-    cap.className = 'dpi-tab-cap';
-    cap.style.background = stageColor(index);
+    const capHex = stageColor(index);
+    cap.className = `dpi-tab-cap ${isLightColor(capHex) ? 'on-light' : 'on-dark'}`;
+    cap.style.background = capHex;
     cap.textContent = `DPI ${index + 1}`;
     if (index === active) {
       const live = document.createElement('span');
