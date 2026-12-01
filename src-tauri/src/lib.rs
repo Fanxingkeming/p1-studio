@@ -1826,6 +1826,25 @@ fn wake() -> bool {
 /// Open the Windows Bluetooth page.
 ///
 /// Pairing a Bluetooth mouse ends in an OS dialog that no app can drive, so the
+/// The version string the UI shows. Comes from Cargo.toml, so it cannot drift
+/// from the executable that Windows reports.
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Open the releases page. This app never downloads or installs anything on its
+/// own: the button hands the decision to the user, in their own browser.
+#[tauri::command(async)]
+fn open_releases_page() -> Result<(), String> {
+    const URL: &str = "https://github.com/Fanxingkeming/p1-studio/releases/latest";
+    std::process::Command::new("cmd")
+        .args(["/c", "start", "", URL])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开浏览器：{e}"))
+}
+
 /// best this program can do is take the user straight there instead of saying
 /// "go find it yourself". Uses `cmd /c start` because `ms-settings:` is a shell
 /// URI, not an executable.
@@ -2154,8 +2173,82 @@ fn ensure_webview2() -> bool {
     false
 }
 
+/// Window title, kept in step with `tauri.conf.json` — the single-instance
+/// hand-off finds the running window by this exact name.
+const APP_TITLE: &str = "Metaphyuni玄熊猫P1管理器";
+
+/// Take the process-wide lock. `true` means this process is the only one.
+///
+/// The handle is leaked on purpose: a named mutex is released when its last
+/// handle closes, and this one has to outlive every other call in the process.
+#[cfg(windows)]
+fn take_single_instance_lock() -> bool {
+    take_named_lock("Local\\cn.metaphyuni.hub.p1studio")
+}
+
+/// The mechanism behind `take_single_instance_lock`, with the name as a
+/// parameter so a test can use its own and not collide with a running app.
+#[cfg(windows)]
+fn take_named_lock(name: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    // `Local\` scope: per user session, so two users on one machine each get
+    // their own instance and their own device.
+    let name = HSTRING::from(name);
+    match unsafe { CreateMutexW(None, true, &name) } {
+        Ok(handle) => {
+            // `HANDLE` is a plain isize on this side of the binding and has no
+            // Drop, so dropping the value does not close the mutex: it stays
+            // taken for the rest of the process, which is exactly what we want.
+            let _ = handle;
+            // CreateMutexW succeeds even when the name exists; the error code
+            // is what tells the two cases apart.
+            let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            !already_running
+        }
+        // A missing lock must never stop the app from starting.
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(windows))]
+fn take_single_instance_lock() -> bool {
+    true
+}
+
+/// Bring the already-running window forward. Best effort: if it cannot be
+/// found the second copy still exits quietly rather than starting a rival.
+#[cfg(windows)]
+fn focus_running_window(title: &str) {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let name = HSTRING::from(title);
+    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR::null(), &name) } {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_running_window(_title: &str) {}
+
 pub fn run() {
     if !ensure_webview2() {
+        return;
+    }
+    // One process at a time. Two copies would each hold a HID handle — one
+    // writing while the other polls every 600 ms — which is the same
+    // interference the README warns about when the vendor driver is open. The
+    // second copy brings the first window forward instead of failing silently.
+    if !take_single_instance_lock() {
+        focus_running_window(APP_TITLE);
         return;
     }
     tauri::Builder::default()
@@ -2173,6 +2266,8 @@ pub fn run() {
             wake,
             forget,
             open_bluetooth_settings,
+            app_version,
+            open_releases_page,
             capabilities,
             load_settings,
             save_settings,
@@ -3300,5 +3395,23 @@ mod firmware_header_tests {
         let img = parse_image("five.bin".into(), file.len() as u64, &file).unwrap();
         assert_eq!(img.images.len(), 4);
         assert!(img.images_truncated, "第 5 份镜像必须被标记为未校验");
+    }
+
+}
+
+/// The single-instance guard, tested on its own: two copies each holding a HID
+/// handle is the failure it exists to prevent (one writing while the other
+/// polls every 600 ms).
+#[cfg(all(test, windows))]
+mod instance_tests {
+    use super::*;
+
+    #[test]
+    fn the_single_instance_lock_is_taken_once() {
+        // A name of its own, so a running app cannot make this depend on the
+        // machine the test happens to run on.
+        let name = r"Local\cn.metaphyuni.hub.p1studio.test";
+        assert!(take_named_lock(name), "第一次应当拿到锁");
+        assert!(!take_named_lock(name), "第二次应当看到锁已被占用");
     }
 }

@@ -68,6 +68,10 @@ const state = {
   lastRaw: '',
   /** True while the pairing window is open; suspends the normal 600 ms poll. */
   pairing: false,
+  /** Last successful/failed write per card, kept on screen instead of a toast. */
+  lastWrite: {},
+  /** Recent writes this run, newest first, for 诊断 → 最近写入. */
+  writes: [],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -314,16 +318,29 @@ const keysDirty = () => Object.keys(state.keyDraft).length;
 
 /** Write "n 项未应用" into a card bar and enable/disable its two buttons. */
 function paintBar(scope, count) {
-  const span = $(scope.pending);
-  if (span) {
-    span.textContent = count ? `${count} 项未应用` : '无未应用改动';
-    span.classList.toggle('dirty', count > 0);
+  const btn = $(scope.pending);
+  if (btn) {
+    btn.textContent = count ? `${count} 项未应用` : '无未应用改动';
+    btn.classList.toggle('dirty', count > 0);
+    btn.disabled = count === 0;
   }
   const blocked = state.busy || !state.online || count === 0;
   const apply = $(scope.apply);
   const revert = $(scope.revert);
   if (apply) apply.disabled = blocked;
   if (revert) revert.disabled = blocked;
+  if (!scope.key) return;
+  // Nothing left to preview: fold the diff away and drop the "written" stamp,
+  // since it would sit next to a card the user has just edited again.
+  if (count === 0) {
+    const box = $(`diff-${scope.key}`);
+    if (box) box.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  } else {
+    const box = $(`diff-${scope.key}`);
+    if (box && !box.classList.contains('hidden')) renderDiff(scope.key);
+  }
+  paintStamp(scope.key, count);
 }
 
 /**
@@ -348,15 +365,15 @@ function refreshApplyButton() {
   total += keys;
 
   paintBar(
-    { pending: 'pending-rate', apply: 'btn-rate-apply', revert: 'btn-rate-revert' },
+    { key: 'rate', pending: 'pending-rate', apply: 'btn-rate-apply', revert: 'btn-rate-revert' },
     rate ? 1 : 0,
   );
   paintBar(
-    { pending: 'pending-rgb', apply: 'btn-rgb-apply', revert: 'btn-rgb-revert' },
+    { key: 'rgb', pending: 'pending-rgb', apply: 'btn-rgb-apply', revert: 'btn-rgb-revert' },
     rgb ? 1 : 0,
   );
   paintBar(
-    { pending: 'pending-keys', apply: 'btn-keys-apply', revert: 'btn-keys-revert' },
+    { key: 'keys', pending: 'pending-keys', apply: 'btn-keys-apply', revert: 'btn-keys-revert' },
     keys,
   );
   // These three have their own wording ("应用修改"), so only the count is shared.
@@ -368,8 +385,10 @@ function refreshApplyButton() {
     chip.textContent = total ? `${total} 项待应用` : '无待应用改动';
     chip.disabled = total === 0;
     chip.classList.toggle('dirty', total > 0);
-    chip.title = total ? '跳到第一个有待应用改动的卡片' : '没有未应用的改动';
+    chip.title = total ? '跳到下一个有待应用改动的卡片' : '没有未应用的改动';
   }
+
+  renderTodo();
 
   // Logged only on change: a pending key nobody edited is a bug, and this is the
   // only place it would show up outside a dev console.
@@ -381,6 +400,403 @@ function refreshApplyButton() {
     }
   }
 }
+
+// ── diff preview, write stamps and the pending-work list ────────────────
+
+/** Human names for the draft keys, used by the diff rows and the history. */
+const FIELD_LABEL = {
+  dpiStages: 'DPI 档位',
+  stageCount: '生效档位数',
+  activeStage: '当前档',
+  sensorMode: '性能模式',
+  debounce: '防抖',
+  motionSync: '运动同步',
+  rippleControl: '波纹控制',
+  angleSnapping: '角度修正',
+  lod: 'LOD',
+  dpiLightMode: '灯效模式',
+  dpiLightBrightness: '亮度',
+  dpiLightSpeed: '呼吸速度',
+};
+
+const SENSOR_MODE_LABEL = { 0: '出厂', 1: '竞技', 2: '未定义 (2)' };
+const LIGHT_MODE_LABEL = { 0: '关闭', 1: '常亮', 2: '呼吸' };
+const LOD_LABEL = { 1: '中', 2: '高', 3: '低' };
+
+const SCOPE_LABEL = { rate: '回报率', rgb: '接收器指示灯', keys: '按键分配' };
+const scopeLabel = (key) => scopeOf(key)?.label ?? SCOPE_LABEL[key] ?? key;
+
+/** One stored value as the user reads it, not as the byte is written. */
+function showValue(key, value) {
+  switch (key) {
+    case 'dpiStages':
+      return (value || []).join(' / ');
+    case 'stageCount':
+      return `${value} 档`;
+    case 'activeStage':
+      return `第 ${Number(value) + 1} 档`;
+    case 'debounce':
+      return `${value} ms`;
+    case 'sensorMode':
+      return SENSOR_MODE_LABEL[value] ?? `值 ${value}`;
+    case 'lod':
+      return LOD_LABEL[value] ?? `值 ${value}`;
+    case 'dpiLightMode':
+      return LIGHT_MODE_LABEL[value] ?? `值 ${value}`;
+    case 'motionSync':
+    case 'rippleControl':
+    case 'angleSnapping':
+      return value ? '开' : '关';
+    default:
+      return String(value);
+  }
+}
+
+/**
+ * What pressing 应用 would actually change, as `old → new` rows.
+ *
+ * The card bar used to show only a count; the values behind it were in the
+ * diagnostics log. Writing to flash without showing the before/after is the one
+ * place this app asked for blind trust.
+ */
+function diffRows(scopeKey) {
+  const rows = [];
+  if (scopeKey === 'rate') {
+    const from = state.snapshot?.rateHz;
+    const to = Number($('in-rate').value);
+    if (from !== to) rows.push({ name: '上报频率', from: from ? `${from} Hz` : '—', to: `${to} Hz` });
+    return rows;
+  }
+  if (scopeKey === 'rgb') {
+    const cur = state.rgbOriginal;
+    if (!cur) return rows;
+    const mode = Number($('in-rgb-mode').value);
+    if (mode !== cur.mode) {
+      rows.push({ name: '灯效模式', from: String(cur.mode), to: String(mode) });
+    }
+    ['1', '2', '3'].forEach((n) => {
+      const key = `color${n}`;
+      const now = $(`in-rgb-${n}`).value;
+      if (now !== cur[key]) rows.push({ name: `颜色 ${n}`, from: cur[key], to: now });
+    });
+    return rows;
+  }
+  if (scopeKey === 'keys') {
+    for (const [index, action] of Object.entries(state.keyDraft)) {
+      const row = keyRows()[Number(index)];
+      if (!row) continue;
+      rows.push({ name: row.name, from: row.action, to: action });
+    }
+    return rows;
+  }
+  const scope = scopeOf(scopeKey);
+  if (!scope) return rows;
+  const patch = pendingIn(scope.keys);
+  for (const [key, value] of Object.entries(patch)) {
+    rows.push({
+      name: FIELD_LABEL[key] ?? key,
+      from: showValue(key, state.snapshot?.[key]),
+      to: showValue(key, value),
+      // Worth saying out loud before the write, not after.
+      warn: key === 'dpiLightMode' && Number(value) === 0 ? '灯会熄灭' : '',
+    });
+  }
+  return rows;
+}
+
+function renderDiff(scopeKey) {
+  const box = $(`diff-${scopeKey}`);
+  if (!box) return;
+  box.textContent = '';
+  const rows = diffRows(scopeKey);
+  if (!rows.length) {
+    const li = document.createElement('li');
+    li.textContent = '与设备一致，没有差异。';
+    box.append(li);
+    return;
+  }
+  for (const row of rows) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'diff-name';
+    name.textContent = row.name;
+    const from = document.createElement('span');
+    from.className = 'diff-from';
+    from.textContent = row.from;
+    const arrow = document.createElement('span');
+    arrow.textContent = '→';
+    const to = document.createElement('span');
+    to.className = 'diff-to';
+    to.textContent = row.to;
+    li.append(name, from, arrow, to);
+    if (row.warn) {
+      const warn = document.createElement('span');
+      warn.className = 'diff-warn';
+      warn.textContent = row.warn;
+      li.append(warn);
+    }
+    box.append(li);
+  }
+}
+
+function toggleDiff(scopeKey) {
+  const btn = $(`pending-${scopeKey}`);
+  const box = $(`diff-${scopeKey}`);
+  if (!btn || !box) return;
+  const willOpen = box.classList.contains('hidden');
+  if (willOpen) renderDiff(scopeKey);
+  box.classList.toggle('hidden', !willOpen);
+  btn.setAttribute('aria-expanded', String(willOpen));
+}
+
+/** "已写入 22:41 · 回读一致" stays on the card; a toast is gone in 2 s. */
+function paintStamp(scopeKey, count) {
+  const el = $(`stamp-${scopeKey}`);
+  if (!el) return;
+  const rec = state.lastWrite[scopeKey];
+  if (!rec || count > 0) {
+    el.textContent = '';
+    el.className = 'write-stamp';
+    return;
+  }
+  el.textContent = rec.ok ? `已写入 ${rec.at} · 回读一致` : `写入失败 ${rec.at}`;
+  el.className = `write-stamp${rec.ok ? '' : ' failed'}`;
+}
+
+function recordWrite(scopeKey, patch, ok) {
+  const at = new Date().toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5);
+  state.lastWrite[scopeKey] = { at, ok };
+  state.writes.unshift({ at, scope: scopeKey, patch, ok });
+  state.writes = state.writes.slice(0, 8);
+  renderHistory();
+  paintStamp(scopeKey, 0);
+  return at;
+}
+
+function renderHistory() {
+  const card = $('card-history');
+  const list = $('history-list');
+  if (!card || !list) return;
+  card.classList.toggle('hidden', state.writes.length === 0);
+  list.textContent = '';
+  for (const item of state.writes) {
+    const li = document.createElement('li');
+    li.className = 'todo-row';
+    const time = document.createElement('span');
+    time.className = 'todo-name';
+    time.textContent = item.at;
+    const name = document.createElement('span');
+    const keys = Object.keys(item.patch || {});
+    name.textContent = `${scopeLabel(item.scope)} · ${item.ok ? '已写入' : '失败'} · ${keys.length} 项`;
+    li.append(time, name);
+    // Only draft-shaped writes can be put back into the UI; the rate and the
+    // receiver LED are written by their own commands.
+    if (item.ok && keys.length && keys.every((k) => EDITABLE.includes(k))) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ghost tiny';
+      btn.textContent = '回填';
+      btn.style.marginLeft = 'auto';
+      btn.addEventListener('click', () => {
+        for (const [k, v] of Object.entries(item.patch)) state.draft[k] = v;
+        renderAll();
+        refreshApplyButton();
+        toast('ok', '已回填到草稿，未写入设备');
+      });
+      li.append(btn);
+    }
+    list.append(li);
+  }
+}
+
+/** Cards that currently hold unsaved edits, in screen order. */
+function pendingCards() {
+  const out = [];
+  const all = pending();
+  for (const scope of CARD_SCOPES) {
+    if (scope.keys.some((k) => all[k] !== undefined)) out.push($(scope.card));
+  }
+  if (rateDirty()) out.push($('in-rate').closest('.card'));
+  if (rgbDirty()) out.push($('card-rgb'));
+  if (keysDirty()) out.push($('card-keys'));
+  return out.filter(Boolean);
+}
+
+let todoSig = '';
+
+/** Overview: which cards are holding edits, and how many each. */
+function renderTodo() {
+  const card = $('card-todo');
+  const list = $('todo-list');
+  if (!card || !list) return;
+  const all = pending();
+  const items = [];
+  for (const scope of CARD_SCOPES) {
+    const n = scope.keys.filter((k) => all[k] !== undefined).length;
+    if (n) items.push({ label: scope.label, count: `${n} 项`, card: $(scope.card) });
+  }
+  if (rateDirty()) items.push({ label: '回报率', count: '1 项', card: $('in-rate').closest('.card') });
+  if (rgbDirty()) items.push({ label: '接收器指示灯', count: '1 项', card: $('card-rgb') });
+  if (keysDirty()) items.push({ label: '按键分配', count: `${keysDirty()} 项`, card: $('card-keys') });
+
+  card.classList.toggle('hidden', items.length === 0);
+  const count = $('todo-count');
+  if (count) count.textContent = items.length ? `${items.length} 张卡片` : '—';
+
+  // Rebuilding on every 500 ms poll would drop keyboard focus from a row.
+  const sig = items.map((i) => `${i.label}:${i.count}`).join('|');
+  if (sig === todoSig) return;
+  todoSig = sig;
+  list.textContent = '';
+  for (const item of items) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'todo-row';
+    const name = document.createElement('span');
+    name.className = 'todo-name';
+    name.textContent = item.label;
+    const num = document.createElement('span');
+    num.className = 'todo-count';
+    num.textContent = item.count;
+    row.append(name, num);
+    row.addEventListener('click', () => revealCard(item.card));
+    list.append(row);
+  }
+}
+
+/**
+ * Import overwrites the whole 192-byte block, so show what moves first.
+ *
+ * The old gate was a one-line confirm: "this writes all 192 bytes". True, and
+ * useless — it never said which bytes.
+ */
+async function askImportConfirm(hex) {
+  const clean = String(hex).replace(/\s+/g, '').toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length !== 384) {
+    toast('err', `文件不是 192 字节的配置块（读到 ${clean.length / 2} 字节）`);
+    return false;
+  }
+  let current = '';
+  try {
+    current = (await invoke('export_block')).hex;
+  } catch (e) {
+    toast('err', `读取当前配置失败：${e}`);
+    return false;
+  }
+  const changed = [];
+  for (let i = 0; i < 192; i += 1) {
+    const before = current.slice(i * 2, i * 2 + 2);
+    const after = clean.slice(i * 2, i * 2 + 2);
+    if (before !== after) changed.push(`0x${i.toString(16).padStart(2, '0').toUpperCase()}  ${before} → ${after}`);
+  }
+  if (!changed.length) {
+    toast('ok', '文件和设备当前配置完全一致，没有写入任何内容');
+    return false;
+  }
+  const preview = changed.slice(0, 8);
+  if (changed.length > preview.length) preview.push(`…另有 ${changed.length - preview.length} 个字节不同`);
+  return askConfirm({
+    title: '导入配置',
+    text: `整块 192 字节写入，其中 ${changed.length} 个字节会变：`,
+    items: preview,
+    confirmLabel: '覆盖设备配置',
+    danger: true,
+  });
+}
+
+// ── in-app confirmation ─────────────────────────────────────────────────
+
+/**
+ * Ask before something irreversible, inside the app.
+ *
+ * `window.confirm` / `prompt` in WebView2 are OS dialogs: they print the page
+ * origin, ignore the light/dark theme, block painting, and cannot be driven by
+ * the tests. This returns a promise so callers read like the old code.
+ */
+function askConfirm({
+  title,
+  text = '',
+  items = [],
+  expect = '',
+  confirmLabel = '确定',
+  danger = false,
+} = {}) {
+  const dlg = $('ask');
+  $('ask-title').textContent = title;
+  const body = $('ask-text');
+  body.textContent = '';
+  if (text) {
+    const p = document.createElement('p');
+    p.style.margin = '0';
+    p.textContent = text;
+    body.append(p);
+  }
+  if (items.length) {
+    const ul = document.createElement('ul');
+    for (const line of items) {
+      const li = document.createElement('li');
+      li.textContent = line;
+      ul.append(li);
+    }
+    body.append(ul);
+  }
+
+  const ok = $('ask-ok');
+  const cancel = $('ask-cancel');
+  const wrap = $('ask-field-wrap');
+  const field = $('ask-field');
+  const needTyped = Boolean(expect);
+
+  wrap.classList.toggle('hidden', !needTyped);
+  $('ask-field-label').textContent = needTyped ? `请输入「${expect}」继续` : '';
+  field.value = '';
+  ok.textContent = confirmLabel;
+  ok.classList.toggle('danger', danger);
+  ok.classList.toggle('primary', !danger);
+  ok.disabled = needTyped;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      ok.removeEventListener('click', onOk);
+      cancel.removeEventListener('click', onCancel);
+      field.removeEventListener('input', onInput);
+      dlg.removeEventListener('cancel', onCancel);
+      if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+      else dlg.removeAttribute('open');
+      resolve(value);
+    };
+    const onOk = (event) => {
+      event.preventDefault();
+      if (ok.disabled) return;
+      finish(true);
+    };
+    const onCancel = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    const onInput = () => {
+      ok.disabled = field.value.trim() !== expect;
+    };
+
+    ok.addEventListener('click', onOk);
+    cancel.addEventListener('click', onCancel);
+    if (needTyped) field.addEventListener('input', onInput);
+    // Esc fires `cancel` on the element; treat it exactly like 取消.
+    dlg.addEventListener('cancel', onCancel);
+
+    try {
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    } catch {
+      dlg.setAttribute('open', '');
+    }
+    (needTyped ? field : ok).focus();
+  });
+}
+
 
 /** Drop one card's draft edits and repaint everything from the device snapshot. */
 function revertScope(key) {
@@ -415,6 +831,20 @@ function firstPendingCard() {
   if (rgbDirty()) return $('card-rgb');
   if (keysDirty()) return $('card-keys');
   return null;
+}
+
+let pendingCursor = 0;
+
+/**
+ * Each click moves on to the next card with pending work, wrapping at the end.
+ * Always jumping to the first one made the button useless past the first card.
+ */
+function jumpToPending() {
+  const cards = pendingCards();
+  if (!cards.length) return;
+  const card = cards[pendingCursor % cards.length];
+  pendingCursor = (pendingCursor + 1) % cards.length;
+  revealCard(card);
 }
 
 function edit(key, value) {
@@ -515,6 +945,7 @@ async function loadDevice() {
     $('m-fw-dongle').textContent = info.firmwareDongle ?? '—';
     $('conn-dot').className = 'dot on';
     $('conn-text').textContent = info.receiver ? `${info.name} 接收器已连接` : '已连接';
+    setEmptyState(false);
     renderFirmwareInfo(info);
     renderDongleRgb(info);
     renderLongRange(info);
@@ -607,16 +1038,19 @@ async function startPairing() {
   if (state.pairing) return;
   const note = $('pair-note');
   const wasOnline = state.connection?.online === true;
-  const ok = confirm(
-    (wasOnline
-      ? '注意：鼠标现在正通过这个接收器正常工作。\n' +
-        '重新配对会先断开它几秒；如果鼠标和这个接收器本来就是一对，不需要重新配对。\n\n'
-      : '') +
-      '开始配对？\n\n' +
-      '官方驱动的原话是：\n' +
-      '「请让鼠标进入配对状态（同时按住左中右键 3 秒，直至对码指示灯快闪），并靠近接收器」\n\n' +
-      '请先让鼠标快闪起来（切到 2.4G 档 → 按住左中右键 3 秒），再点「确定」。'
-  );
+  const ok = await askConfirm({
+    title: '重新配对接收器',
+    text: wasOnline
+      ? '鼠标现在正通过这个接收器正常工作。重新配对会先断开它几秒；如果它俩本来就是一对，不需要重新配对。'
+      : '接收器会打开约 23 秒的对码窗口，期间鼠标暂时失去响应。',
+    items: [
+      '鼠标底部开关拨到 2.4G 档',
+      '按住左键 + 中键 + 右键约 3 秒，直到对码指示灯快闪',
+      '把鼠标靠近接收器，再点下面的按钮',
+    ],
+    confirmLabel: '开始配对',
+    danger: wasOnline,
+  });
   if (!ok) return;
 
   const btn = $('btn-pair');
@@ -705,6 +1139,19 @@ const isMissingDevice = (message) =>
     message || ''
   );
 
+/**
+ * Offline shows a checklist instead of four em dashes.
+ *
+ * "未检测到设备" on its own left people clicking 重新读取 without knowing what
+ * to check; the three causes below are the only ones this device has.
+ */
+function setEmptyState(offline) {
+  const box = $('dev-empty');
+  const metrics = document.querySelector('#page-overview .metrics');
+  if (box) box.classList.toggle('hidden', !offline);
+  if (metrics) metrics.classList.toggle('hidden', offline);
+}
+
 async function markOffline(reason) {
   state.online = false;
   offlineSince = Date.now();
@@ -756,6 +1203,7 @@ async function markOffline(reason) {
 
   const label = isMissingDevice(reason) ? '未检测到接收器' : '未检测到设备';
   $('dev-name').textContent = label;
+  setEmptyState(true);
   $('dev-mode').textContent = '—';
   const rail = $('brand-device');
   rail.textContent = '未连接设备';
@@ -1486,6 +1934,8 @@ async function applyKeyDraft() {
   const isLeft = (value) => value === '左键';
   // Combos cannot steal the left click, so they sort last by construction.
   entries.sort((a, b) => Number(isLeft(b[1])) - Number(isLeft(a[1])));
+  // Kept for the write history: the draft itself is cleared once the write lands.
+  const patch = Object.fromEntries(entries);
 
   state.busy = true;
   $('btn-keys-apply').textContent = '正在写入…';
@@ -1515,9 +1965,11 @@ async function applyKeyDraft() {
         logLine(`按键 ${who} → ${value}`);
       }
     }
+    recordWrite('keys', patch, true);
     state.keyDraft = {};
     await loadConfig();
   } catch (e) {
+    recordWrite('keys', patch, false);
     banner(`${e}`, true);
     logLine(`按键写入失败：${e}`);
     await loadConfig();
@@ -1534,7 +1986,12 @@ async function applyKeyDraft() {
  */
 async function resetKeyDefaults() {
   const defaults = ['左键', '右键', '中键', '后退', '前进', 'DPI 循环'];
-  if (!confirm('把全部按键恢复为出厂绑定？')) return;
+  const ok = await askConfirm({
+    title: '恢复默认按键',
+    text: '六个键会恢复为出厂绑定（左 / 右 / 中 / 后退 / 前进 / DPI 循环），并立刻写入设备。',
+    confirmLabel: '恢复并写入',
+  });
+  if (!ok) return;
   state.keyDraft = {};
   const rows = keyRows();
   rows.forEach((row, i) => {
@@ -1672,14 +2129,13 @@ async function probeFirmware() {
 async function flashFirmware() {
   const file = state.firmwareFile;
   if (!file || state.flashing) return;
-  const ok = confirm(
-    '即将刷写固件。开始后设备会自动重启进入 bootloader 并整包写入。\n\n' +
-      '请确认：\n' +
-      '  · 鼠标处于有线模式，数据线已插牢\n' +
-      '  · 电量充足\n' +
-      '  · 全程不要拔线、关机、休眠\n\n' +
-      '确认开始？'
-  );
+  const ok = await askConfirm({
+    title: '刷写固件',
+    text: '设备会自行重启进入 bootloader 并整包写入，中途断线会让它无法启动。',
+    items: ['鼠标处于有线模式，数据线已插牢', '电量充足', '全程不要拔线、关机、休眠'],
+    confirmLabel: '开始刷写',
+    danger: true,
+  });
   if (!ok) return;
   state.flashing = true;
   const btn = $('btn-fw-flash');
@@ -1893,10 +2349,12 @@ async function applyDongleRgb() {
     const got = await invoke('set_dongle_rgb', pick);
     showRgb(got);
     $('rgb-note').textContent = `已写入并读回：${got.modeLabel}。`;
+    recordWrite('rgb', pick, true);
     toast('ok', '接收器灯效已写入');
     logLine(`接收器灯效写入：模式 ${pick.mode} ${pick.color1} ${pick.color2} ${pick.color3} → 回读 ${got.modeLabel}`);
   } catch (e) {
     $('rgb-note').textContent = `写入失败：${e}`;
+    recordWrite('rgb', pick, false);
     toast('err', `${e}`);
     logLine(`接收器灯效写入失败：${e}`);
   } finally {
@@ -2062,23 +2520,25 @@ async function factoryReset() {
     return;
   }
   if (state.busy) return;
-  // Two gates, deliberately. One dialog can be clicked straight through; asking
-  // for typed text cannot, and this is the only irreversible command in the app.
-  const ok = confirm(
-    '即将把设备恢复出厂设置。\n\n' +
-      '以下所有配置都会被清空：\n' +
-      '  · DPI 档位与当前档\n' +
-      '  · RGB 灯效颜色\n' +
-      '  · 按键防抖与运动同步\n' +
-      '  · 休眠策略\n' +
-      '  · 长距离模式与板载配置档\n' +
-      '  · 接收器指示灯\n\n' +
-      '协议里没有撤销命令，也没有备份副本。继续？'
-  );
-  if (!ok) return;
-  const typed = window.prompt('这是不可撤销的操作。请输入「恢复出厂」四个字继续：');
-  if (typed === null || typed.trim() !== '恢复出厂') {
-    toast('err', '输入不匹配，已取消');
+  // Two gates in one dialog: it can be read and clicked through, but the typed
+  // word cannot — and this is the only irreversible command in the app.
+  const ok = await askConfirm({
+    title: '恢复出厂设置',
+    text: '以下配置会被全部清空，协议里没有撤销命令，也没有备份副本：',
+    items: [
+      'DPI 档位与当前档',
+      'RGB 灯效颜色',
+      '按键防抖与运动同步',
+      '休眠策略',
+      '长距离模式与板载配置档',
+      '接收器指示灯',
+    ],
+    expect: '恢复出厂',
+    confirmLabel: '确认清空',
+    danger: true,
+  });
+  if (!ok) {
+    toast('err', '已取消，设备未改动');
     return;
   }
   state.busy = true;
@@ -2121,10 +2581,12 @@ async function applyReportRate() {
   try {
     const result = await invoke('set_report_rate', { hz });
     const got = result.rateHz;
+    recordWrite('rate', { rateHz: hz }, true);
     toast('ok', got ? `回报率已写入并确认为 ${got} Hz` : `已写入（设备回读 0x${result.byte.toString(16)}）`);
     logLine(`回报率写入 ${hz} Hz：设备回读 0x${result.byte.toString(16)}`);
     await loadConfig();
   } catch (e) {
+    recordWrite('rate', { rateHz: hz }, false);
     toast('err', `${e}`);
     logLine(`回报率写入失败：${e}`);
     await loadConfig();
@@ -2166,9 +2628,11 @@ async function applyChanges(scopeKey) {
     for (const key of Object.keys(patch)) delete state.draft[key];
     renderAll();
     banner('');
-    toast('ok', `已写入并验证通过（${result.frames} 帧数据 + 1 帧提交）`);
+    const at = recordWrite(scope ? scope.key : 'mixed', patch, true);
+    toast('ok', `已写入并验证通过（${result.frames} 帧数据 + 1 帧提交）· ${at}`);
     logLine(`应用成功：${result.frames} 帧`);
   } catch (e) {
+    recordWrite(scope ? scope.key : 'mixed', patch, false);
     banner(`${e}`, true);
     toast('err', `${e}`);
     logLine(`应用失败：${e}`);
@@ -2183,7 +2647,12 @@ async function applyChanges(scopeKey) {
 
 async function restoreStages() {
   const factory = [800, 1600, 2400, 3200, 6400, 13000, 26000];
-  if (!confirm(`把 7 档 DPI 恢复为出厂值？\n${factory.join(' / ')}`)) return;
+  const ok = await askConfirm({
+    title: '恢复出厂 DPI 档位',
+    text: `七档会写成：${factory.join(' / ')}，并立刻写入设备。`,
+    confirmLabel: '恢复并写入',
+  });
+  if (!ok) return;
   state.busy = true;
   refreshApplyButton();
   try {
@@ -2247,7 +2716,7 @@ async function importConfig() {
       } catch {
         /* plain hex file */
       }
-      if (!confirm('用文件内容覆盖设备配置？此操作会写入整个 192 字节块。')) return;
+      if (!(await askImportConfirm(hex))) return;
       const result = await invoke('import_block', { hex });
       adoptSnapshot(result.snapshot);
       state.draft = {};
@@ -2266,7 +2735,11 @@ async function importConfig() {
 
 function switchPage(page) {
   for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.classList.toggle('active', btn.dataset.page === page);
+    const active = btn.dataset.page === page;
+    btn.classList.toggle('active', active);
+    // Screen readers get the same "you are here" the colour gives everyone else.
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   }
   for (const section of document.querySelectorAll('.page')) {
     section.classList.toggle('active', section.id === `page-${page}`);
@@ -2291,10 +2764,28 @@ async function boot() {
     $(scope.apply).addEventListener('click', () => void applyChanges(scope.key));
     $(scope.revert).addEventListener('click', () => revertScope(scope.key));
   }
-  $('btn-pending').addEventListener('click', () => {
-    const card = firstPendingCard();
-    if (card) revealCard(card);
+  $('btn-pending').addEventListener('click', jumpToPending);
+  // Any card bar's count opens its own before/after list.
+  for (const key of ['dpi', 'sensor', 'dpil', 'rate', 'rgb', 'keys']) {
+    const btn = $(`pending-${key}`);
+    if (btn) btn.addEventListener('click', () => toggleDiff(key));
+  }
+  $('btn-empty-connection').addEventListener('click', () => switchPage('connection'));
+  $('btn-empty-redetect').addEventListener('click', redetect);
+  $('btn-check-update').addEventListener('click', async () => {
+    try {
+      await invoke('open_releases_page');
+    } catch (e) {
+      toast('err', `${e}`);
+    }
   });
+  invoke('app_version')
+    .then((v) => {
+      $('app-version').textContent = v;
+    })
+    .catch(() => {
+      $('app-version').textContent = '—';
+    });
   $('btn-rate-revert').addEventListener('click', () => {
     if (!state.snapshot) return;
     $('in-rate').value = String(state.snapshot.rateHz ?? '');

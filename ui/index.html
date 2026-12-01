@@ -37,14 +37,19 @@
       </div>
     </div>
 
-    <nav id="nav">
-      <button class="nav-item active" data-page="overview"><i>◉</i><span>概览</span></button>
-      <button class="nav-item" data-page="dpi"><i>◎</i><span>DPI</span></button>
-      <button class="nav-item" data-page="buttons"><i>⌘</i><span>按键</span></button>
-      <button class="nav-item" data-page="performance"><i>↯</i><span>性能</span></button>
-      <button class="nav-item" data-page="connection"><i>⇄</i><span>连接</span></button>
-      <button class="nav-item" data-page="firmware"><i>⇪</i><span>固件</span></button>
-      <button class="nav-item" data-page="diagnostics"><i>⚙</i><span>诊断</span></button>
+    <nav id="nav" aria-label="主导航">
+      <button class="nav-item active" data-page="overview" aria-current="page"><i aria-hidden="true">◉</i><span>概览</span></button>
+      <button class="nav-item" data-page="dpi"><i aria-hidden="true">◎</i><span>DPI</span></button>
+      <button class="nav-item" data-page="buttons"><i aria-hidden="true">⌘</i><span>按键</span></button>
+      <button class="nav-item" data-page="performance"><i aria-hidden="true">↯</i><span>性能</span></button>
+      <!-- Maintenance lives apart: pairing, flashing and raw dumps are rare and,
+           flashing especially, not undoable. Same rail, lower weight. -->
+      <div class="nav-group">
+        <div class="nav-group-title">维护</div>
+        <button class="nav-item" data-page="connection"><i aria-hidden="true">⇄</i><span>连接</span></button>
+        <button class="nav-item" data-page="firmware"><i aria-hidden="true">⇪</i><span>固件</span></button>
+        <button class="nav-item" data-page="diagnostics"><i aria-hidden="true">⚙</i><span>诊断</span></button>
+      </div>
     </nav>
 
     <!-- Theme modes: follow the OS, or force light/dark. The choice is kept
@@ -82,7 +87,7 @@
       </div>
     </header>
 
-    <div id="banner" class="banner hidden"><span id="banner-text"></span><button id="banner-action" class="btn ghost hidden">唤醒设备</button></div>
+    <div id="banner" class="banner hidden" role="alert"><span id="banner-text"></span><button id="banner-action" class="btn ghost hidden">唤醒设备</button></div>
 
     <!-- overview -->
     <section class="page active" id="page-overview">
@@ -112,6 +117,20 @@
           <div class="device-head">
             <h2 id="dev-name">未检测到设备</h2>
             <span id="dev-mode" class="pill">—</span>
+          </div>
+          <!-- Shown instead of four em dashes: "未检测到设备" alone left people
+               clicking 重新读取 over and over without knowing what to check. -->
+          <div class="empty-state hidden" id="dev-empty">
+            <p>没有读到接收器。按顺序排除这三种情况：</p>
+            <ol class="steps compact">
+              <li>接收器插在 USB 口上，鼠标底部开关拨到 <b>2.4G</b> 档。</li>
+              <li>动一下鼠标把它唤醒 —— 待机时它不会应答任何命令。</li>
+              <li>已经拨到<b>蓝牙</b>档时，本程序只读得到电量，配置读写要切回 2.4G 或有线。</li>
+            </ol>
+            <div class="row wrap">
+              <button class="btn ghost" id="btn-empty-connection">打开连接页</button>
+              <button class="btn ghost" id="btn-empty-redetect">重新检测</button>
+            </div>
           </div>
           <dl class="metrics">
             <div class="metric">
@@ -143,15 +162,27 @@
         </div>
       </div>
 
+      <!-- Whatever is edited but not yet written, in one place. The top-bar chip
+           says how many; this card says which cards and how far along. -->
+      <div class="card hidden" id="card-todo">
+        <div class="card-head">
+          <h3>待应用改动</h3>
+          <span class="note" id="todo-count">—</span>
+        </div>
+        <ul class="todo-list" id="todo-list"></ul>
+        <p class="note">这些改动只存在界面里，设备还没有收到。点任意一行跳到那张卡片去应用。</p>
+      </div>
+
       <div class="grid two">
         <div class="card">
           <h3>快速操作</h3>
           <div class="row wrap">
             <button class="btn" id="btn-restore-stages">恢复出厂 DPI 档位</button>
-            <button class="btn" id="btn-export">导出配置</button>
-            <button class="btn" id="btn-import">导入配置</button>
           </div>
-          <p class="note" id="quick-note">所有数值都直接读自接收器，不做推测或缓存。</p>
+          <p class="note" id="quick-note">
+            所有数值都直接读自接收器，不做推测或缓存。配置的导出与导入在诊断页 ——
+            那两个动作直接读写整块 192 字节，和查看原始块放在一起更合适。
+          </p>
         </div>
         <div class="card">
           <h3>当前设定</h3>
@@ -179,10 +210,12 @@
         </div>
         <div id="dpi-list" class="dpi-list"></div>
         <div class="card-actions">
-          <span class="pending" id="pending-dpi">无未应用改动</span>
+          <button class="pending" type="button" id="pending-dpi" aria-expanded="false" aria-controls="diff-dpi" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-dpi"></span>
           <button class="btn ghost" id="btn-dpi-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-dpi-apply" disabled>应用</button>
         </div>
+        <ul class="diff-list hidden" id="diff-dpi"></ul>
       </div>
       <div class="card">
         <h3>说明</h3>
@@ -225,21 +258,21 @@
           </div>
         </div>
         <div class="field">
-          <label>运动同步</label>
+          <label for="in-motion">运动同步</label>
           <div class="field-control">
-            <label class="switch"><input type="checkbox" id="in-motion" /><span></span></label>
+            <label class="switch"><input type="checkbox" id="in-motion" role="switch" /><span></span></label>
           </div>
         </div>
         <div class="field">
-          <label>波纹控制</label>
+          <label for="in-ripple">波纹控制</label>
           <div class="field-control">
-            <label class="switch"><input type="checkbox" id="in-ripple" /><span></span></label>
+            <label class="switch"><input type="checkbox" id="in-ripple" role="switch" /><span></span></label>
           </div>
         </div>
         <div class="field">
-          <label>角度修正</label>
+          <label for="in-angle">角度修正</label>
           <div class="field-control">
-            <label class="switch"><input type="checkbox" id="in-angle" /><span></span></label>
+            <label class="switch"><input type="checkbox" id="in-angle" role="switch" /><span></span></label>
           </div>
         </div>
         <div class="field">
@@ -270,10 +303,12 @@
           </p>
         </details>
         <div class="card-actions">
-          <span class="pending" id="pending-sensor">无未应用改动</span>
+          <button class="pending" type="button" id="pending-sensor" aria-expanded="false" aria-controls="diff-sensor" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-sensor"></span>
           <button class="btn ghost" id="btn-sensor-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-sensor-apply" disabled>应用</button>
         </div>
+        <ul class="diff-list hidden" id="diff-sensor"></ul>
       </div>
 
       <div class="card" id="card-dpil">
@@ -315,10 +350,12 @@
           </p>
         </details>
         <div class="card-actions">
-          <span class="pending" id="pending-dpil">无未应用改动</span>
+          <button class="pending" type="button" id="pending-dpil" aria-expanded="false" aria-controls="diff-dpil" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-dpil"></span>
           <button class="btn ghost" id="btn-dpil-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-dpil-apply" disabled>应用</button>
         </div>
+        <ul class="diff-list hidden" id="diff-dpil"></ul>
       </div>
 
       <div class="card">
@@ -343,10 +380,12 @@
           </p>
         </details>
         <div class="card-actions">
-          <span class="pending" id="pending-rate">无未应用改动</span>
+          <button class="pending" type="button" id="pending-rate" aria-expanded="false" aria-controls="diff-rate" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-rate"></span>
           <button class="btn ghost" id="btn-rate-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-rate-apply" disabled>应用</button>
         </div>
+        <ul class="diff-list hidden" id="diff-rate"></ul>
       </div>
 
       <div class="card hidden" id="card-rgb">
@@ -380,10 +419,12 @@
           </p>
         </details>
         <div class="card-actions">
-          <span class="pending" id="pending-rgb">无未应用改动</span>
+          <button class="pending" type="button" id="pending-rgb" aria-expanded="false" aria-controls="diff-rgb" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-rgb"></span>
           <button class="btn ghost" id="btn-rgb-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-rgb-apply" disabled>应用</button>
         </div>
+        <ul class="diff-list hidden" id="diff-rgb"></ul>
       </div>
 
       <div class="card hidden" id="card-longrange">
@@ -392,9 +433,9 @@
           <span class="chip">0x16 / 0x17</span>
         </div>
         <div class="field">
-          <label>提升无线传输距离</label>
+          <label for="in-longrange">提升无线传输距离</label>
           <div class="field-control">
-            <label class="switch"><input type="checkbox" id="in-longrange" /><span></span></label>
+            <label class="switch"><input type="checkbox" id="in-longrange" role="switch" /><span></span></label>
           </div>
         </div>
         <p class="note" id="longrange-note">读取中…</p>
@@ -487,10 +528,12 @@
           </p>
         </details>
         <div class="card-actions">
-          <span class="pending" id="pending-keys">无未应用改动</span>
+          <button class="pending" type="button" id="pending-keys" aria-expanded="false" aria-controls="diff-keys" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-keys"></span>
           <button class="btn ghost" id="btn-keys-revert" disabled>撤销</button>
           <button class="btn primary" id="btn-keys-apply" disabled>应用修改</button>
         </div>
+        <ul class="diff-list hidden" id="diff-keys"></ul>
       </div>
     </section>
 
@@ -625,19 +668,68 @@
           <div class="row">
             <button class="btn ghost" id="btn-dump">读取</button>
             <button class="btn ghost" id="btn-copy">复制</button>
+            <button class="btn ghost" id="btn-export">导出配置文件</button>
+            <button class="btn ghost" id="btn-import">导入配置文件</button>
           </div>
         </div>
         <pre id="raw-block" class="raw">尚未读取</pre>
+        <p class="note">
+          导出把整块原文存成文本文件；导入会用文件内容覆盖设备上的整块配置，
+          导入前这张卡会先列出哪些字节会变，再让你确认。
+        </p>
       </div>
+
+      <div class="card hidden" id="card-history">
+        <div class="card-head">
+          <h3>最近写入</h3>
+          <span class="note">本次运行内，最多 8 条</span>
+        </div>
+        <ul class="todo-list" id="history-list"></ul>
+        <p class="note">
+          「回填」只把当时的改动放回界面草稿，不会写设备 —— 还要在那张卡片上点应用。
+        </p>
+      </div>
+
       <div class="card">
         <h3>运行日志</h3>
         <pre id="log" class="raw log"></pre>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>版本</h3>
+          <button class="btn ghost" id="btn-check-update">检查新版本</button>
+        </div>
+        <ul class="kv">
+          <li><span>当前版本</span><b id="app-version">—</b></li>
+        </ul>
+        <p class="note">
+          本程序不从网络下载固件，也不自动更新；「检查新版本」只是打开发布页，
+          由你自己决定要不要换。
+        </p>
       </div>
     </section>
   </main>
 </div>
 
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<!-- In-app confirmation. The native confirm() it replaces showed the page
+     origin, ignored the light/dark theme, and blocked rendering while open. -->
+<dialog id="ask" class="ask" aria-labelledby="ask-title">
+  <form method="dialog">
+    <h3 id="ask-title">确认</h3>
+    <div class="ask-text" id="ask-text"></div>
+    <label class="ask-field hidden" id="ask-field-wrap">
+      <span id="ask-field-label">请输入确认文字</span>
+      <input id="ask-field" type="text" autocomplete="off" spellcheck="false" />
+    </label>
+    <div class="ask-actions">
+      <button type="button" value="cancel" class="btn ghost" id="ask-cancel">取消</button>
+      <button type="button" value="ok" class="btn primary" id="ask-ok">确定</button>
+    </div>
+  </form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

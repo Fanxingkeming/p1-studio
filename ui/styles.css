@@ -36,7 +36,7 @@
   --warn: #f6c86a;
   --danger: #d84f68;
   --ok: #4dbe95;
-  --radius: 1.5rem;
+  --radius: 1.25rem;
   --shadow: 0 .375rem 5rem rgba(0, 0, 0, .55);
 
   /* Named surfaces. A skin only has to override this list. */
@@ -285,6 +285,24 @@ html, body {
 }
 .nav-item.active i { color: var(--accent); }
 
+/* Maintenance group: same pills, lower weight. Pairing, flashing and raw block
+   dumps are rare, and the flash is the one action that cannot be undone — it
+   should not sit at the same level as the page you open every day. */
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rail-line);
+}
+.nav-group-title {
+  padding: 2px 12px 4px;
+  font-size: 10.5px;
+  letter-spacing: .08em;
+  color: var(--text-faint);
+}
+
 /* ── theme switch ─────────────────────────────────────── */
 
 /* Three-way segmented control (跟随系统 / 浅色 / 深色). Sits above the rail
@@ -498,7 +516,9 @@ html, body {
 
 /* auto-fit instead of a fixed 4: on a narrow window four nowrap columns push
    the last one (firmware) out past the window edge, invisible. */
-.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 18px; margin: 0; }
+/* Fixed 2x2. auto-fit gave four 200 px columns on a 920 px panel, which put
+   each number half a card away from its label. */
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 22px; margin: 0; }
 .metrics .metric { min-width: 0; }
 .metrics dt { color: var(--metric-dt); font-size: 12px; }
 .metrics dd {
@@ -594,7 +614,7 @@ html, body {
   letter-spacing: 0.02em;
   padding: 3px 8px;
   border-radius: 999px;
-  background: var(--card-bg);
+  background: var(--chip-bg);
   border: 1px solid var(--hairline);
   color: var(--text-dim);
   white-space: nowrap;
@@ -665,6 +685,9 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
 }
 .switch input:checked + span { background: var(--accent-soft); }
 .switch input:checked + span::after { transform: translateX(18px); background: var(--accent); }
+/* The input is opacity:0 / 0x0, so the global focus ring painted nothing.
+   Carry the ring to the slider the user can actually see. */
+.switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .kv { list-style: none; margin: 0; padding: 0; }
 .kv li { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--hairline-soft); }
@@ -689,9 +712,44 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
   padding-top: 12px;
   border-top: 1px solid var(--hairline-soft);
 }
-.card-actions .pending { margin-right: auto; font-size: 12px; color: var(--text-faint); }
-.card-actions .pending.dirty { color: var(--accent); font-weight: 600; }
+.card-actions .pending {
+  margin-right: auto;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: .375rem;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: default;
+}
+.card-actions .pending.dirty { color: var(--accent); font-weight: 600; cursor: pointer; }
+.card-actions .pending.dirty:hover { background: var(--accent-chip); }
+.card-actions .pending.dirty::after { content: " ▾"; font-size: 10px; }
+.card-actions .pending.dirty[aria-expanded="true"]::after { content: " ▴"; }
 .card-actions .btn { padding: 6px 12px; font-size: 13px; }
+
+/* "What will actually be written": old → new, one line per field. */
+.diff-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: .5rem;
+  background: var(--row-bg);
+  border: 1px solid var(--hairline-soft);
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.diff-list li { display: flex; gap: 8px; padding: 3px 0; }
+.diff-list .diff-name { color: var(--text-faint); min-width: 96px; }
+.diff-list .diff-from { color: var(--text-faint); text-decoration: line-through; }
+.diff-list .diff-to { color: var(--accent); font-weight: 600; }
+.diff-list .diff-warn { color: var(--warn); }
+
+/* Written-and-verified stamp, kept visible instead of a two-second toast. */
+.write-stamp { font-size: 11.5px; color: var(--ok); white-space: nowrap; }
+.write-stamp.failed { color: var(--danger); }
 
 /* Jumped-to card: a short border pulse so the eye lands where the count came from. */
 .card.flash { animation: flash 900ms ease-out 1; }
@@ -994,4 +1052,74 @@ details.why .note:first-of-type { margin-top: 4px; }
   padding: 1px 6px;
   margin-left: 6px;
   vertical-align: 2px;
+}
+
+
+/* ── pending work list (overview) ─────────────────────── */
+
+/* The top bar says how many; this says which and how far. Clicking a row goes
+   to that card instead of leaving the user to hunt for the orange button. */
+.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: .625rem;
+  background: var(--row-bg);
+  border: 1px solid var(--hairline-soft);
+  font-size: 13px;
+  color: var(--text-dim);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  width: 100%;
+}
+.todo-row:hover { border-color: var(--accent-chip-line); background: var(--accent-row); }
+.todo-row .todo-name { color: var(--text); font-weight: 600; }
+.todo-row .todo-count { margin-left: auto; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* ── empty state ──────────────────────────────────────── */
+
+.empty-state { border-radius: .75rem; background: var(--row-bg); border: 1px dashed var(--hairline); padding: 12px 14px; }
+.empty-state p { margin: 0 0 6px; font-size: 12.5px; color: var(--text-dim); }
+.steps.compact { margin: 0 0 10px; padding-left: 18px; font-size: 12.5px; line-height: 1.7; }
+
+/* ── confirm dialog ───────────────────────────────────── */
+
+.ask {
+  width: min(480px, calc(100vw - 48px));
+  padding: 0;
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-strong);
+}
+.ask::backdrop { background: rgba(0, 0, 0, .55); backdrop-filter: blur(2px); }
+.ask form { padding: 18px 20px 16px; }
+.ask h3 { margin: 0 0 10px; font-size: 15px; font-weight: 650; color: var(--heading); }
+.ask-text { font-size: 13px; line-height: 1.65; color: var(--text-dim); white-space: pre-line; }
+.ask-text ul { margin: 8px 0 0; padding-left: 18px; }
+.ask-field { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; font-size: 12.5px; color: var(--text-dim); }
+.ask-field input {
+  padding: 8px 10px;
+  border-radius: .5rem;
+  border: 1px solid var(--input-line);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+}
+.ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+/* Coarse pointers (Windows tablets, touch laptops): 35 px buttons and 42x24
+   switches are below the 44 px target, and a thin slider is hard to grab. */
+@media (pointer: coarse) {
+  .btn { min-height: 44px; padding: 10px 16px; }
+  .nav-item { min-height: 46px; }
+  .switch { width: 48px; height: 28px; }
+  .switch span::after { width: 22px; height: 22px; }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  input[type="range"] { height: 32px; }
+  .card-actions .btn { min-height: 42px; }
 }

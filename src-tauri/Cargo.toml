@@ -1,6 +1,6 @@
 [package]
 name = "p1studio"
-version = "1.0.5"
+version = "1.0.6"
 description = "Native control panel for the Metaphyuni P1 Ultra 4K"
 edition = "2021"
 rust-version = "1.77"
@@ -39,6 +39,11 @@ features = [
     # why, because the very thing that would render a nicer message is absent.
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
+    # Single-instance lock: CreateMutexW lives in Threading but is gated on
+    # Security because of its SECURITY_ATTRIBUTES parameter.
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_Foundation",
 ]
 
 [dependencies.windows-future]

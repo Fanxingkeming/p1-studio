@@ -87,6 +87,8 @@ window.__TAURI__ = {
       }
       if (cmd === 'load_settings') return { theme: 'dark' };
       if (cmd === 'capabilities') return {};
+      if (cmd === 'app_version') return '9.9.9';
+      if (cmd === 'open_releases_page') return null;
       if (cmd === 'apply') {
         lastApplyPatch = args.patch;
         // The device now holds exactly what was written.
@@ -196,6 +198,51 @@ const BARS = [
   window.edit('debounce', 20);
   const target = window.firstPendingCard();
   check('第一处待应用在传感器卡', target && target.id === 'card-sensor', target && target.id);
+
+  console.log('ui-smoke: 差异预览与写入痕迹');
+  // 18 differs from the snapshot (12) the scoped write above stored.
+  window.edit('debounce', 18);
+  document.getElementById('pending-sensor').click();
+  const diffBox = document.getElementById('diff-sensor');
+  check('点击计数展开差异', !diffBox.classList.contains('hidden'));
+  check('差异里写着字段名', diffBox.textContent.includes('防抖'), diffBox.textContent.trim());
+  check('差异里写着新值', diffBox.textContent.includes('18 ms'), diffBox.textContent.trim());
+  check('计数按钮带 aria-expanded', document.getElementById('pending-sensor').getAttribute('aria-expanded') === 'true');
+  await window.applyChanges('sensor');
+  check('应用后差异自动收起', diffBox.classList.contains('hidden'));
+  check('卡片留下写入时间', text('stamp-sensor').includes('已写入'), text('stamp-sensor'));
+  check('写入进入历史', text('history-list').includes('传感器'), text('history-list'));
+
+  console.log('ui-smoke: 概览待办');
+  window.edit('dpiLightMode', 2);
+  check('待办卡出现', !document.getElementById('card-todo').classList.contains('hidden'));
+  check('待办列出灯效卡', text('todo-list').includes('DPI 指示灯'), text('todo-list'));
+  const dirtyBars = ['dpi', 'sensor', 'dpil', 'rate', 'rgb', 'keys']
+    .filter((k) => !document.getElementById(`pending-${k}`).disabled)
+    .join(',');
+  // 亮度 8（前面留下的草稿）加本次的模式 2，同一张卡两处改动。
+  check('灯效卡两处待应用', text('pending-dpil') === '2 项未应用', text('pending-dpil'));
+  check('顶栏汇总为 2', text('btn-pending') === '2 项待应用', `${text('btn-pending')} / dirty=${dirtyBars}`);
+
+  console.log('ui-smoke: 上线的空状态');
+  check('在线时不显示空状态', document.getElementById('dev-empty').classList.contains('hidden'));
+  check('在线时显示指标', !document.querySelector('#page-overview .metrics').classList.contains('hidden'));
+
+  console.log('ui-smoke: 应用内确认对话框');
+  document.getElementById('btn-keys-default').click();
+  await settle();
+  const dlg = document.getElementById('ask');
+  check('对话框已打开', dlg.hasAttribute('open') || dlg.open === true);
+  check('标题是恢复默认按键', text('ask-title').includes('恢复默认按键'), text('ask-title'));
+  const writesBefore = document.getElementById('history-list').children.length;
+  document.getElementById('ask-cancel').click();
+  await settle();
+  check('取消后关闭', !dlg.hasAttribute('open') && !dlg.open);
+  check(
+    '取消后没有写入',
+    document.getElementById('history-list').children.length === writesBefore,
+    String(document.getElementById('history-list').children.length),
+  );
 
   console.log(`ui-smoke: ${failures === 0 ? '通过' : `${failures} 项失败`}`);
   process.exit(failures === 0 ? 0 : 1);
