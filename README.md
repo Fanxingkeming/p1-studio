@@ -91,6 +91,15 @@ WebView2Loader.dll 已内嵌进 exe（见 `vendor/webview2-com-sys` 的本地补
 
 厂商升级组件（`src-tauri/resources/` 下的 `upgrade-helper.exe`、`HIDUsb.dll` 与三个 CRT DLL）不纳入仓库，构建前需要放好这些文件；CI 只用空占位文件跑单元测试，不产出可发布的 exe。
 
+## 测试
+
+```bash
+bash scripts/test.sh            # Rust 单测 + 前端语法 + 诊断判据测试
+CARGO_NET_OFFLINE=true bash scripts/test.sh   # 依赖已缓存时可离线跑
+```
+
+脚本会把 MinGW 工具链加入 PATH，并把 Cargo 目标目录放到 ASCII 路径下，避免本仓库中文路径触发 GNU ld 的 `Invalid argument`。
+
 ## 命令行诊断
 
 不带参数进界面；带参数是诊断模式，用来在没有界面的情况下核对协议：
