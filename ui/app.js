@@ -309,9 +309,12 @@ function pendingIn(keys) {
 const scopeOf = (key) => CARD_SCOPES.find((s) => s.key === key);
 
 /** The rate picker writes on its own command, so its "dirty" is a value compare. */
+/** Rates the connected endpoint offers for writing, or none. */
+const reportRates = () => (state.info && state.info.reportRates) || [];
+
 function rateDirty() {
   if (!state.online || !state.snapshot) return false;
-  const rates = (state.info && state.info.reportRates) || [];
+  const rates = reportRates();
   const value = Number($('in-rate').value);
   if (!rates.includes(value)) return false;
   return value !== state.snapshot.rateHz;
@@ -635,17 +638,29 @@ function renderHistory() {
   }
 }
 
+/**
+ * Cards that currently hold unsaved edits, in screen order, each with its
+ * label and draft count. One collector — pendingCards, renderTodo and
+ * firstPendingCard each walked CARD_SCOPES + the three special cards before.
+ */
+function dirtyCards() {
+  const all = pending();
+  const out = [];
+  const push = (label, card, count) => {
+    if (count > 0 && card) out.push({ label, card, count });
+  };
+  for (const scope of CARD_SCOPES) {
+    push(scope.label, $(scope.card), scope.keys.filter((k) => all[k] !== undefined).length);
+  }
+  push(SCOPE_LABEL.rate, $('in-rate').closest('.card'), rateDirty() ? 1 : 0);
+  push(SCOPE_LABEL.rgb, $('card-rgb'), rgbDirty() ? 1 : 0);
+  push(SCOPE_LABEL.keys, $('card-keys'), keysDirty());
+  return out;
+}
+
 /** Cards that currently hold unsaved edits, in screen order. */
 function pendingCards() {
-  const out = [];
-  const all = pending();
-  for (const scope of CARD_SCOPES) {
-    if (scope.keys.some((k) => all[k] !== undefined)) out.push($(scope.card));
-  }
-  if (rateDirty()) out.push($('in-rate').closest('.card'));
-  if (rgbDirty()) out.push($('card-rgb'));
-  if (keysDirty()) out.push($('card-keys'));
-  return out.filter(Boolean);
+  return dirtyCards().map((d) => d.card);
 }
 
 let todoSig = '';
@@ -655,15 +670,7 @@ function renderTodo() {
   const card = $('card-todo');
   const list = $('todo-list');
   if (!card || !list) return;
-  const all = pending();
-  const items = [];
-  for (const scope of CARD_SCOPES) {
-    const n = scope.keys.filter((k) => all[k] !== undefined).length;
-    if (n) items.push({ label: scope.label, count: `${n} 项`, card: $(scope.card) });
-  }
-  if (rateDirty()) items.push({ label: '回报率', count: '1 项', card: $('in-rate').closest('.card') });
-  if (rgbDirty()) items.push({ label: '接收器指示灯', count: '1 项', card: $('card-rgb') });
-  if (keysDirty()) items.push({ label: '按键分配', count: `${keysDirty()} 项`, card: $('card-keys') });
+  const items = dirtyCards().map((d) => ({ label: d.label, count: `${d.count} 项`, card: d.card }));
 
   card.classList.toggle('hidden', items.length === 0);
   const count = $('todo-count');
@@ -849,14 +856,7 @@ function revealCard(card) {
 
 /** The card the top-bar counter points at: first one with anything pending. */
 function firstPendingCard() {
-  const all = pending();
-  for (const scope of CARD_SCOPES) {
-    if (scope.keys.some((k) => all[k] !== undefined)) return $(scope.card);
-  }
-  if (rateDirty()) return $('in-rate').closest('.card');
-  if (rgbDirty()) return $('card-rgb');
-  if (keysDirty()) return $('card-keys');
-  return null;
+  return dirtyCards()[0]?.card ?? null;
 }
 
 let pendingCursor = 0;
@@ -2391,7 +2391,7 @@ function renderPerformance() {
  * list — a mouse set to a rate we cannot produce must still be readable.
  */
 function renderRateOptions() {
-  const rates = (state.info && state.info.reportRates) || [];
+  const rates = reportRates();
   const select = $('in-rate');
   const current = state.snapshot ? state.snapshot.rateHz : null;
   if (rates.length === 0) {
@@ -2424,7 +2424,7 @@ function renderRateOptions() {
 
 /** Enable "应用" only for a rate that is writable and not already in effect. */
 function updateRateButton() {
-  const rates = (state.info && state.info.reportRates) || [];
+  const rates = reportRates();
   const value = Number($('in-rate').value);
   const current = state.snapshot ? state.snapshot.rateHz : null;
   const btn = $('btn-rate-apply');

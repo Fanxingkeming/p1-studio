@@ -1681,9 +1681,9 @@ fn attach_macros(link: &Link, mut snap: Snapshot) -> Snapshot {
         .map(|(i, _)| i)
         .collect();
     for index in bound {
-        let base = protocol::MACRO_BASE + index * protocol::MACRO_STRIDE;
+        let (start, end) = protocol::macro_region_range(index);
         let view = link
-            .read_range(base as u16, (base + protocol::MACRO_STRIDE) as u16)
+            .read_range(start, end)
             .ok()
             .and_then(|raw| protocol::decode_macro(index as u8, &raw));
         if let Some(v) = &view {
@@ -1706,9 +1706,8 @@ fn read_macro(slot: u8) -> Result<Option<protocol::MacroView>, String> {
         if slot as usize >= protocol::MACRO_SLOTS {
             return Err(format!("宏槽超出范围（0..{}）", protocol::MACRO_SLOTS - 1));
         }
-        let base = protocol::MACRO_BASE + slot as usize * protocol::MACRO_STRIDE;
-        let raw = link
-            .read_range(base as u16, (base + protocol::MACRO_STRIDE) as u16)?;
+        let (start, end) = protocol::macro_region_range(slot as usize);
+        let raw = link.read_range(start, end)?;
         Ok(protocol::decode_macro(slot, &raw))
     })
 }
@@ -1743,11 +1742,9 @@ fn set_button_macro(
         }
 
         let region = protocol::encode_macro(name.trim(), &steps)?;
-        let base = protocol::MACRO_BASE + idx * protocol::MACRO_STRIDE;
-        let before_region = link
-            .read_range(base as u16, (base + protocol::MACRO_STRIDE) as u16)
-            .ok();
-        link.write_chunks(base as u16, &region, before_region.as_deref())?;
+        let (base, region_end) = protocol::macro_region_range(idx);
+        let before_region = link.read_range(base, region_end).ok();
+        link.write_chunks(base, &region, before_region.as_deref())?;
 
         let before = read_block_retrying(link)?;
         let mut next = before.clone();
@@ -1765,7 +1762,7 @@ fn set_button_macro(
         }
 
         let stored = link
-            .read_range(base as u16, (base + protocol::MACRO_STRIDE) as u16)
+            .read_range(base, region_end)
             .ok()
             .and_then(|raw| protocol::decode_macro(idx as u8, &raw));
         let want_events = protocol::macro_event_count(&steps);
@@ -3146,11 +3143,9 @@ pub fn diagnostic(args: &[String]) {
             // Clearing the region to zeros leaves no macro behind: count 0
             // decodes as "nothing here", and zeros can always be rewritten.
             let restored = with_link(|link| {
-                let base = protocol::MACRO_BASE + index * protocol::MACRO_STRIDE;
-                let before = link
-                    .read_range(base as u16, (base + protocol::MACRO_STRIDE) as u16)
-                    .ok();
-                link.write_chunks(base as u16, &[0u8; protocol::MACRO_STRIDE], before.as_deref())?;
+                let (base, region_end) = protocol::macro_region_range(index);
+                let before = link.read_range(base, region_end).ok();
+                link.write_chunks(base, &[0u8; protocol::MACRO_STRIDE], before.as_deref())?;
                 let block = read_block_retrying(link)?;
                 let mut next = block.clone();
                 next[protocol::key_record_addr(index)..protocol::key_record_addr(index) + 4]

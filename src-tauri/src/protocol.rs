@@ -1138,6 +1138,13 @@ pub fn button_action_label(cls: u8, param: u16) -> Option<&'static str> {
 
 pub const MACRO_BASE: usize = 0x0300;
 pub const MACRO_STRIDE: usize = 0x180;
+
+/// Byte range of one button's macro slot — reads and writes both use it, so
+/// the arithmetic lives in one place.
+pub fn macro_region_range(index: usize) -> (u16, u16) {
+    let base = MACRO_BASE + index * MACRO_STRIDE;
+    (base as u16, (base + MACRO_STRIDE) as u16)
+}
 pub const MACRO_SLOTS: usize = 12;
 pub const MACRO_COUNT_OFFSET: usize = 0x1f;
 pub const MACRO_EVENTS_OFFSET: usize = 0x20;
