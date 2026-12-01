@@ -128,7 +128,8 @@ pub struct Product {
 /// for `NRF52840`). The first entry has `MM=Q1g1Mjg1MFA=` (`CX52850P`) and
 /// belongs to the non-Ultra P1 family.
 const MCU_MOUSE_NRF: &str = "NRF52840";
-/// P1 / P1 Pro Max mouse MCU, from the first device entry in `Config.ini`.
+/// P1 standard mouse MCU, from the first device entry in `Config.ini`.
+/// The Pro, Pro Max and Ultra use the Nordic part instead.
 const MCU_MOUSE_CX: &str = "CX52850P";
 const MCU_DONGLE_1K: &str = "CX52650N";
 const MCU_DONGLE_4K: &str = "CH32V305";
@@ -189,16 +190,17 @@ pub const PRODUCTS: &[Product] = &[
         mcu_dongle: MCU_DONGLE_4K,
     },
     Product {
-        // From the official driver's Config.ini, which lists the receiver ids
-        // as F5A2, F5A4, F5A9, F5AC — F5A4 was missing here.
+        // The F5A2 / F5A4 / F5A9 / F5AC sequence follows P1 / P1 Pro /
+        // P1 Pro Max / P1 Ultra. Official P1 Pro coverage says Nordic 52840,
+        // so F5A4 is mapped to the Pro, not to the standard P1.
         pid: 0xf5a4,
         rates: RATES_1K,
         brand: "玄熊猫",
-        model: "P1",
+        model: "P1 Pro",
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE_CX,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -209,7 +211,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE_CX,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -220,7 +222,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "USB 有线",
         receiver: false,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE_CX,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -257,8 +259,10 @@ pub const UNKNOWN_PRODUCT: Product = Product {
     mode: "未知模式",
     receiver: false,
     max_rate_hz: 1000,
-    mcu_mouse: MCU_MOUSE_CX,
-    mcu_dongle: MCU_DONGLE_1K,
+    // Do not claim a chip for an unknown product: a non-empty default would
+    // let a CX firmware pass the IC check on a device we know nothing about.
+    mcu_mouse: "",
+    mcu_dongle: "",
 };
 
 /// Look a product id up in the catalogue.
@@ -2376,10 +2380,24 @@ mod tests {
             assert_eq!(product.mcu_mouse, "NRF52840", "pid 0x{pid:04x}");
             assert_eq!(product.mcu_dongle, "CH32V305", "pid 0x{pid:04x}");
         }
-        for pid in [0xf5a2, 0xf5a3, 0xf5a4, 0xf5a9, 0xf521] {
+        for pid in [0xf5a2, 0xf5a3] {
             let product = product_for(pid);
+            assert_eq!(product.model, "P1");
             assert_eq!(product.mcu_mouse, "CX52850P", "pid 0x{pid:04x}");
             assert_eq!(product.mcu_dongle, "CX52650N", "pid 0x{pid:04x}");
         }
+        for (pid, model) in [(0xf5a4, "P1 Pro"), (0xf5a9, "P1 Pro Max"), (0xf521, "P1 Pro Max")] {
+            let product = product_for(pid);
+            assert_eq!(product.model, model, "pid 0x{pid:04x}");
+            assert_eq!(product.mcu_mouse, "NRF52840", "pid 0x{pid:04x}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_product_makes_no_mcu_claim() {
+        let product = product_for(0xdead);
+        assert_eq!(product.model, "未知设备");
+        assert!(product.mcu_mouse.is_empty());
+        assert!(product.mcu_dongle.is_empty());
     }
 }

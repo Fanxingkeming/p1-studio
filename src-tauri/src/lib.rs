@@ -13,14 +13,14 @@ mod env;
 mod hid;
 mod protocol;
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use hid::{Battery, Link};
+use hid::{Battery, Identity, Link};
 use hidapi::HidApi;
 use protocol::{
     decode, encode, Snapshot, StatePatch, ACTIVE_STAGE_ADDR, CONFIG_END, KEY_CLASS_COMBO,
@@ -304,17 +304,13 @@ fn device_info() -> Result<DeviceInfo, String> {
         let firmware_dongle = format_release(link.release);
         let product = identity(link.product_id);
         let ids = link.identity();
-        // Remember the ids so a firmware image can be checked against them
-        // later without another round trip.
-        let cid = ids.map(|i| {
-            LAST_CID.store(i.cid, Ordering::Relaxed);
-            i.cid
-        });
-        let mid = ids.map(|i| {
-            LAST_MID.store(i.mid, Ordering::Relaxed);
-            i.mid
-        });
-        LAST_PID.store(link.product_id, Ordering::Relaxed);
+        // Remember one coherent snapshot so a firmware image can be checked
+        // against it later without another round trip. A failed 0x01 read is
+        // recorded as "ids unknown", not as 0/0 values that might match a
+        // generic image by accident.
+        remember_device(link.product_id, ids);
+        let cid = ids.map(|i| i.cid);
+        let mid = ids.map(|i| i.mid);
         // Probed, not looked up: only a 4K receiver answers, and it costs one
         // round trip on the way in. A receiver without the light simply leaves
         // this `None`, so no catalogue entry has to guess.
@@ -589,9 +585,14 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     // The IC name decides the target, not the type field — the IC is what the
     // header states unambiguously, and matching either of this product's two
     // chips tells us which end the image is for.
-    let product = protocol::product_for(LAST_PID.load(Ordering::Relaxed));
-    let as_mouse = !ic_name.is_empty() && ic_name.eq_ignore_ascii_case(product.mcu_mouse);
-    let as_dongle = !ic_name.is_empty() && ic_name.eq_ignore_ascii_case(product.mcu_dongle);
+    let snapshot = current_device();
+    let product = protocol::product_for(snapshot.map(|d| d.pid).unwrap_or(0));
+    let as_mouse = !ic_name.is_empty()
+        && !product.mcu_mouse.is_empty()
+        && ic_name.eq_ignore_ascii_case(product.mcu_mouse);
+    let as_dongle = !ic_name.is_empty()
+        && !product.mcu_dongle.is_empty()
+        && ic_name.eq_ignore_ascii_case(product.mcu_dongle);
     let ic_ok = as_mouse || as_dongle;
     // Which end the image is for, for the readout. When the IC matches neither
     // chip there is nothing to name, and the message says so instead.
@@ -602,11 +603,9 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     } else {
         "（未知端）"
     };
-    let seen_cid = LAST_CID.load(Ordering::Relaxed);
-    let seen_mid = LAST_MID.load(Ordering::Relaxed);
-    // 0 means "never read", not "cid 0" — in that case say so instead of
-    // failing the check on a value we simply do not have.
-    let ids_known = seen_cid != 0 || seen_mid != 0;
+    let seen_cid = snapshot.map(|d| d.cid).unwrap_or(0);
+    let seen_mid = snapshot.map(|d| d.mid).unwrap_or(0);
+    let ids_known = snapshot.map(|d| d.ids_known).unwrap_or(false);
     let cid_ok = !ids_known || cid == seen_cid;
     let mid_ok = !ids_known || mid == seen_mid;
 
@@ -634,6 +633,18 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
                 "不适用：{}。文件可能被截断或改坏，官方升级引擎同样会拒绝。",
                 length_problem.unwrap_or_default()
             ),
+        )
+    } else if product.mcu_mouse.is_empty() || product.mcu_dongle.is_empty() {
+        (
+            false,
+            "不适用：还没有识别出本机型号，无法核对固件主控。请先在设备页读取设备信息。"
+                .to_string(),
+        )
+    } else if snapshot.is_some() && !ids_known {
+        (
+            false,
+            "不适用：还没有读到本机的 CID/MID，无法核对固件身份。请重新读取设备信息后再试。"
+                .to_string(),
         )
     } else if !ic_ok {
         (
@@ -1247,12 +1258,39 @@ fn pair_begin() -> Result<PairStart, String> {
     })
 }
 
-/// What the last successful `device_info` saw. A firmware image declares the
-/// CID/MID and IC it is built for, so these are what a candidate image is
-/// checked against. 0 means "not read yet" in both counters.
-static LAST_PID: AtomicU16 = AtomicU16::new(0);
-static LAST_CID: AtomicU8 = AtomicU8::new(0);
-static LAST_MID: AtomicU8 = AtomicU8::new(0);
+/// What the last successful identity read saw. Kept as one snapshot rather
+/// than three independent atomics: a disconnect/switch between reads must not
+/// produce a mix of the old PID and the new CID/MID, which would make a
+/// firmware image look compatible for the wrong device.
+#[derive(Clone, Copy)]
+struct DeviceSnapshot {
+    pid: u16,
+    cid: u8,
+    mid: u8,
+    ids_known: bool,
+}
+
+static LAST_DEVICE: Mutex<Option<DeviceSnapshot>> = Mutex::new(None);
+
+fn remember_device(pid: u16, ids: Option<Identity>) {
+    let snapshot = DeviceSnapshot {
+        pid,
+        cid: ids.map(|i| i.cid).unwrap_or(0),
+        mid: ids.map(|i| i.mid).unwrap_or(0),
+        ids_known: ids.is_some(),
+    };
+    match LAST_DEVICE.lock() {
+        Ok(mut slot) => *slot = Some(snapshot),
+        Err(poisoned) => *poisoned.into_inner() = Some(snapshot),
+    }
+}
+
+fn current_device() -> Option<DeviceSnapshot> {
+    match LAST_DEVICE.lock() {
+        Ok(slot) => *slot,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
 
 /// Poll the pairing window.
 ///
@@ -2388,13 +2426,10 @@ pub fn diagnostic(args: &[String]) {
         // chip. Reading the ids costs one connection and no flashing.
         match Link::connect() {
             Ok(link) => {
-                LAST_PID.store(link.product_id, Ordering::Relaxed);
-                if let Some(i) = link.identity() {
-                    LAST_CID.store(i.cid, Ordering::Relaxed);
-                    LAST_MID.store(i.mid, Ordering::Relaxed);
-                }
+                let ids = link.identity();
+                remember_device(link.product_id, ids);
             }
-            Err(e) => line!("device: not connected ({e}) — IC check uses the fallback product"),
+            Err(e) => line!("device: not connected ({e}) — model check unavailable"),
         }
         // Decode a vendor firmware image. Useful because the flashing commands
         // and the bootloader's HID path live inside the file, so the file
@@ -3183,12 +3218,19 @@ mod firmware_header_tests {
         // before the second image is looked at. Pin the P1 Ultra 4K id: the
         // parser reads this global, and an unset value falls back to the
         // non-Ultra CX chip.
-        LAST_PID.store(0xf5ac, Ordering::Relaxed);
+        remember_device(
+            0xf5ac,
+            Some(hid::Identity { cid: 0x1d, mid: 0x1d, device_type: 1 }),
+        );
         let product = protocol::product_for(0xf5ac);
         let mouse_chip = product.mcu_mouse;
         let mut first = build_header(720, 210, 0x3000);
         first[23 + 64..23 + 64 + mouse_chip.len()].copy_from_slice(mouse_chip.as_bytes());
+        first[21] = 0x1d;
+        first[22] = 0x1d;
         let mut second = build_header(720, 211, 0);
+        second[21] = 0x1d;
+        second[22] = 0x1d;
         // Put a chip this product does not use into image 2's icName slot.
         second[23 + 64..23 + 64 + 9].copy_from_slice(b"OTHERCHIP");
         fix_crc(&mut first);

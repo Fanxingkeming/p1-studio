@@ -110,6 +110,22 @@ pub struct Identity {
     pub device_type: u8,
 }
 
+/// Decode the 0x01 identity reply: `[cid] 02 00 00 [mid] 02 [type] 00`.
+///
+/// The two `0x02` markers are part of the measured layout. Checking them keeps
+/// an unrelated 8-byte frame from being read as a valid CID/MID pair, which
+/// would then be used for pairing and firmware compatibility.
+fn parse_identity(payload: &[u8]) -> Option<Identity> {
+    if payload.len() < CID_MID_LEN || payload[1] != 0x02 || payload[5] != 0x02 {
+        return None;
+    }
+    Some(Identity {
+        cid: payload[0],
+        mid: payload[4],
+        device_type: payload.get(DEVICE_TYPE_INDEX).copied().unwrap_or(0),
+    })
+}
+
 /// An open receiver.
 pub struct Link {
     /// Kept alive for as long as the handle is used.
@@ -374,16 +390,7 @@ impl Link {
         // The vendor DLL fills the 8-byte payload slot for this command; a
         // zero-length frame gets a one-byte answer with nothing in it.
         let payload = self.command(cmd::DEVICE_INFO, 0x0000, &[0u8; CID_MID_LEN], 400)?;
-        if payload.len() < CID_MID_LEN {
-            return None;
-        }
-        // Layout of the answer: `[cid] 02 00 00 [mid] 02 ?? ??`. Only the two
-        // ids matter, and they sit at 0 and 4.
-        Some(Identity {
-            cid: payload[0],
-            mid: payload[4],
-            device_type: payload.get(DEVICE_TYPE_INDEX).copied().unwrap_or(0),
-        })
+        parse_identity(&payload)
     }
 
     /// Which onboard profile is live, from command 0x0e (GetCurrentConfig).
@@ -818,4 +825,25 @@ fn rand_byte() -> u8 {
     v ^= v << 5;
     STATE.store(v, Ordering::Relaxed);
     (v & 0xff) as u8
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_the_measured_identity_frame() {
+        // Measured: 1d 02 00 00 1d 02 01 00
+        let id = parse_identity(&[0x1d, 0x02, 0, 0, 0x1d, 0x02, 0x01, 0]).unwrap();
+        assert_eq!(id.cid, 0x1d);
+        assert_eq!(id.mid, 0x1d);
+        assert_eq!(id.device_type, 0x01);
+    }
+
+    #[test]
+    fn refuses_a_short_or_unmarked_identity_frame() {
+        assert!(parse_identity(&[0x1d, 0x02, 0, 0]).is_none());
+        assert!(parse_identity(&[0x1d, 0x00, 0, 0, 0x1d, 0x02, 0x01, 0]).is_none());
+        assert!(parse_identity(&[0x1d, 0x02, 0, 0, 0x1d, 0x00, 0x01, 0]).is_none());
+    }
 }
