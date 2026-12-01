@@ -211,6 +211,19 @@ const EDITABLE = ['dpiStages', 'stageCount', 'activeStage', 'debounce', 'sensorM
 /// How many DPI stages are stored on the device; the record count at 0x0080
 /// decides how many of them the DPI button actually cycles through.
 const MAX_STAGES = 8;
+// CPI grid every control shares: step 50, ceiling 26000. One definition so a
+// slider, a number field and the resize heuristic cannot drift apart.
+const CPI_MIN = 50;
+const CPI_MAX = 26000;
+const CPI_STEP = 50;
+
+/** Snap a raw value to the device's legal grid and clamp it into range. */
+function normalizeCpi(value) {
+  return Math.min(
+    CPI_MAX,
+    Math.max(CPI_MIN, Math.round((Number(value) || CPI_MIN) / CPI_STEP) * CPI_STEP),
+  );
+}
 
 /**
  * Adopt a freshly read snapshot.
@@ -888,7 +901,7 @@ function resizeStages(n) {
   const stages = [...effectiveStages()];
   while (stages.length < count) {
     const last = stages[stages.length - 1] ?? 400;
-    stages.push(Math.min(26000, Math.max(50, Math.round((last * 2) / 50) * 50)));
+    stages.push(normalizeCpi(last * 2));
   }
   stages.length = count;
   state.draft.stageCount = count;
@@ -1558,21 +1571,21 @@ function renderDpi() {
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.className = 'dpi-range';
-    slider.min = '50';
-    slider.max = '26000';
-    slider.step = '50';
+    slider.min = String(CPI_MIN);
+    slider.max = String(CPI_MAX);
+    slider.step = String(CPI_STEP);
     slider.value = String(cpi);
     slider.setAttribute('aria-label', `第 ${index + 1} 档 CPI`);
     const field = document.createElement('input');
     field.type = 'number';
     field.className = 'dpi-card-num';
-    field.min = '50';
-    field.max = '26000';
-    field.step = '50';
+    field.min = String(CPI_MIN);
+    field.max = String(CPI_MAX);
+    field.step = String(CPI_STEP);
     field.value = String(cpi);
     field.setAttribute('aria-label', `第 ${index + 1} 档 CPI 数值`);
     const commitValue = (raw) => {
-      const v = Math.min(26000, Math.max(50, Math.round((Number(raw) || 50) / 50) * 50));
+      const v = normalizeCpi(raw);
       const next = [...effectiveStages()];
       next[index] = v;
       edit('dpiStages', next);
@@ -1707,26 +1720,37 @@ function comboPreview(entry) {
  * physical button it belongs to, and being able to see all six side by side is
  * what makes "left click is still bound somewhere" obvious.
  */
+/**
+ * Modifier checkboxes bound to `target.mods`, shared by the combination and
+ * macro editors — they were two copies of the same six lines.
+ */
+function modCheckboxRow(target, onChange) {
+  const row = document.createElement('div');
+  row.className = 'combo-mods';
+  for (const mod of keyGroups().modifiers) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = !!(target.mods & mod.bit);
+    input.addEventListener('change', () => {
+      target.mods = (target.mods & ~mod.bit) | (input.checked ? mod.bit : 0);
+      onChange();
+    });
+    label.append(input, document.createTextNode(mod.label));
+    row.append(label);
+  }
+  return row;
+}
+
 function buildComboEditor(row) {
   const g = keyGroups();
   const entry = state.keyDraft[row.index];
   const box = document.createElement('div');
   box.className = 'key-editor';
 
-  const modRow = document.createElement('div');
-  modRow.className = 'combo-mods';
-  for (const mod of g.modifiers) {
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.checked = !!(entry.mods & mod.bit);
-    input.addEventListener('change', () => {
-      entry.mods = (entry.mods & ~mod.bit) | (input.checked ? mod.bit : 0);
-      preview.textContent = comboPreview(entry);
-    });
-    label.append(input, document.createTextNode(mod.label));
-    modRow.append(label);
-  }
+  const modRow = modCheckboxRow(entry, () => {
+    preview.textContent = comboPreview(entry);
+  });
 
   const keySelect = document.createElement('select');
   const keyGroup = document.createElement('optgroup');
@@ -1852,20 +1876,7 @@ function buildMacroEditor(row) {
     const line = document.createElement('div');
     line.className = 'macro-step';
 
-    const mods = document.createElement('div');
-    mods.className = 'combo-mods';
-    for (const mod of g.modifiers) {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.checked = !!(step.mods & mod.bit);
-      input.addEventListener('change', () => {
-        step.mods = (step.mods & ~mod.bit) | (input.checked ? mod.bit : 0);
-        refreshCount();
-      });
-      label.append(input, document.createTextNode(mod.label));
-      mods.append(label);
-    }
+    const mods = modCheckboxRow(step, refreshCount);
 
     const key = document.createElement('select');
     const keys = document.createElement('optgroup');

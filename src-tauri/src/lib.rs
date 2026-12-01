@@ -282,6 +282,15 @@ pub struct BlockDump {
 
 // ── commands ─────────────────────────────────────────────────────────────
 
+/// Every write path starts the same way: open the link and wake the mouse.
+/// One helper so "did this command remember to wake it?" has a single answer.
+fn with_link_awake<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
+    with_link(|link| {
+        require_awake(link, 6)?;
+        f(link)
+    })
+}
+
 #[tauri::command(async)]
 fn device_info() -> Result<DeviceInfo, String> {
     with_link(|link| {
@@ -1452,8 +1461,7 @@ fn commit(link: &Link, next: &[u8], before: &[u8]) -> Result<(usize, Vec<u8>), S
 fn apply(patch: StatePatch) -> Result<Applied, String> {
     // Stops before anything is written — see protocol::validate_patch.
     protocol::validate_patch(&patch)?;
-    with_link(|link| {
-        require_awake(link, 6)?;
+    with_link_awake(|link| {
         let before = read_block_retrying(link)?;
         let mut next = before.clone();
         encode(&mut next, &patch);
@@ -1517,6 +1525,29 @@ fn apply(patch: StatePatch) -> Result<Applied, String> {
     })
 }
 
+/// Physical-button index bounds check, shared by the three bind commands.
+fn button_index(index: u8) -> Result<usize, String> {
+    let idx = index as usize;
+    if idx >= protocol::BUTTON_COUNT {
+        return Err(format!(
+            "按键序号超出范围（0..{}）",
+            protocol::BUTTON_COUNT - 1
+        ));
+    }
+    Ok(idx)
+}
+
+/// A binding must never leave the mouse without a left click — without one the
+/// UI cannot be operated at all. Shared so the three bind commands cannot
+/// drift apart; the refusal message is the most helpful of the three originals.
+fn ensure_left_click(next: &[u8]) -> Result<(), String> {
+    if protocol::has_left_click(next) {
+        Ok(())
+    } else {
+        Err("这样改完之后没有任何按键是左键，鼠标将无法操作。请先把某个按键设成左键。".to_string())
+    }
+}
+
 /// Bind one physical button.
 ///
 /// Deliberately not part of `apply`: a bad binding is the one setting you
@@ -1525,15 +1556,8 @@ fn apply(patch: StatePatch) -> Result<Applied, String> {
 /// is refused here rather than undone afterwards.
 #[tauri::command(async)]
 fn set_button(index: u8, action: String) -> Result<Applied, String> {
-    with_link(|link| {
-        require_awake(link, 6)?;
-        let idx = index as usize;
-        if idx >= protocol::BUTTON_COUNT {
-            return Err(format!(
-                "按键序号超出范围（0..{}）",
-                protocol::BUTTON_COUNT - 1
-            ));
-        }
+    with_link_awake(|link| {
+        let idx = button_index(index)?;
         // The UI builds its list from `capabilities`, so a mismatch here means
         // a stale page rather than a user typing something odd.
         let binding = protocol::find_button_action(action.trim())
@@ -1545,11 +1569,7 @@ fn set_button(index: u8, action: String) -> Result<Applied, String> {
         if next == before {
             return Ok(Applied { snapshot: decode(&before), frames: 0 });
         }
-        if !protocol::has_left_click(&next) {
-            return Err(
-                "这样改完之后没有任何按键是左键，鼠标将无法操作。请先把某个按键设成左键。".to_string(),
-            );
-        }
+        ensure_left_click(&next)?;
         let (frames, after) = commit(link, &next, &before)?;
         if protocol::read_record(&after, protocol::key_record_addr(idx)).0 != binding.cls {
             return Err(format!(
@@ -1581,15 +1601,8 @@ fn set_button_combo(
     usage: u16,
     consumer: bool,
 ) -> Result<Applied, String> {
-    with_link(|link| {
-        require_awake(link, 6)?;
-        let idx = index as usize;
-        if idx >= protocol::BUTTON_COUNT {
-            return Err(format!(
-                "按键序号超出范围（0..{}）",
-                protocol::BUTTON_COUNT - 1
-            ));
-        }
+    with_link_awake(|link| {
+        let idx = button_index(index)?;
         // Six buttons and sixteen slots, so this is a sanity check rather than
         // something a caller can trip over today.
         if idx >= protocol::SHORTCUT_SLOTS {
@@ -1622,9 +1635,7 @@ fn set_button_combo(
         protocol::encode_button(&mut next, idx, protocol::KEY_CLASS_COMBO, 0x0000);
         // Nothing about this binding takes the left click away, so the guard is
         // a cheap re-check rather than the reason for its own existence.
-        if !protocol::has_left_click(&next) {
-            return Err("这样改完之后没有任何按键是左键，鼠标将无法操作。".to_string());
-        }
+        ensure_left_click(&next)?;
         let (frames, after) = commit(link, &next, &before)?;
         if protocol::read_record(&after, protocol::key_record_addr(idx)).0
             != protocol::KEY_CLASS_COMBO
@@ -1691,8 +1702,7 @@ fn attach_macros(link: &Link, mut snap: Snapshot) -> Snapshot {
 /// an explicit action rather than folded into every configuration read.
 #[tauri::command(async)]
 fn read_macro(slot: u8) -> Result<Option<protocol::MacroView>, String> {
-    with_link(|link| {
-        require_awake(link, 6)?;
+    with_link_awake(|link| {
         if slot as usize >= protocol::MACRO_SLOTS {
             return Err(format!("宏槽超出范围（0..{}）", protocol::MACRO_SLOTS - 1));
         }
@@ -1722,15 +1732,8 @@ fn set_button_macro(
     steps: Vec<protocol::MacroStep>,
     repeat: u8,
 ) -> Result<Applied, String> {
-    with_link(|link| {
-        require_awake(link, 6)?;
-        let idx = index as usize;
-        if idx >= protocol::BUTTON_COUNT {
-            return Err(format!(
-                "按键序号超出范围（0..{}）",
-                protocol::BUTTON_COUNT - 1
-            ));
-        }
+    with_link_awake(|link| {
+        let idx = button_index(index)?;
         if idx >= protocol::MACRO_SLOTS {
             return Err("这个按键没有对应的宏槽".to_string());
         }
@@ -1750,9 +1753,7 @@ fn set_button_macro(
         let mut next = before.clone();
         let param = ((idx as u16) << 8) | repeat as u16;
         protocol::encode_button(&mut next, idx, protocol::KEY_CLASS_MACRO, param);
-        if !protocol::has_left_click(&next) {
-            return Err("这样改完之后没有任何按键是左键，鼠标将无法操作。".to_string());
-        }
+        ensure_left_click(&next)?;
         let (frames, after) = commit(link, &next, &before)?;
         let (cls, hi, lo, _) = protocol::read_record(&after, protocol::key_record_addr(idx));
         if cls != protocol::KEY_CLASS_MACRO || hi as usize != idx || lo != repeat {
@@ -1785,8 +1786,7 @@ fn set_button_macro(
 
 #[tauri::command(async)]
 fn export_block() -> Result<BlockDump, String> {
-    with_link(|link| {
-        require_awake(link, 6)?;
+    with_link_awake(|link| {
         let block = read_block_retrying(link)?;
         let hex = block.iter().map(|b| format!("{b:02x}")).collect::<String>();
         Ok(BlockDump { hex, snapshot: decode(&block) })
@@ -1821,8 +1821,7 @@ fn import_block(hex: String) -> Result<Applied, String> {
 
     protocol::block_is_sane(&next)?;
 
-    with_link(|link| {
-        require_awake(link, 6)?;
+    with_link_awake(|link| {
         let before = read_block_retrying(link)?;
         let (frames, after) = commit(link, &next, &before)?;
         Ok(Applied { snapshot: decode(&after), frames })
@@ -1958,8 +1957,7 @@ fn set_dongle_rgb(mode: u8, color1: String, color2: String, color3: String) -> R
         color2: parse(&color2)?,
         color3: parse(&color3)?,
     };
-    with_link(|link| {
-        require_awake(link, 6)?;
+    with_link_awake(|link| {
         link.set_dongle_rgb(rgb)?;
         // Report what the receiver stored, the same discipline as the report
         // rate: never claim a write landed without reading it back.
@@ -3427,5 +3425,30 @@ mod instance_tests {
         let name = r"Local\cn.metaphyuni.hub.p1studio.test";
         assert!(take_named_lock(name), "第一次应当拿到锁");
         assert!(!take_named_lock(name), "第二次应当看到锁已被占用");
+    }
+}
+
+/// Shared guards for the three bind commands: the index bounds check and the
+/// "never leave the mouse without a left click" refusal.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn button_index_refuses_slots_beyond_the_six_real_buttons() {
+        assert_eq!(button_index(0), Ok(0));
+        assert_eq!(button_index(5), Ok(5));
+        let err = button_index(6).unwrap_err();
+        assert!(err.contains("超出范围"), "{err}");
+    }
+
+    #[test]
+    fn a_binding_without_any_left_click_is_refused() {
+        // A blank block holds no left click at all.
+        let mut block = vec![0u8; 192];
+        assert!(ensure_left_click(&block).is_err());
+        // Put left click back on button 0 and the same block passes.
+        protocol::encode_button(&mut block, 0, protocol::KEY_CLASS_MOUSE, 0x0100);
+        assert!(ensure_left_click(&block).is_ok());
     }
 }
