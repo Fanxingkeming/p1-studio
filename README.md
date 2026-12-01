@@ -94,11 +94,18 @@ WebView2Loader.dll 已内嵌进 exe（见 `vendor/webview2-com-sys` 的本地补
 ## 测试
 
 ```bash
-bash scripts/test.sh            # Rust 单测 + 前端语法 + 诊断判据测试
+bash scripts/test.sh            # Rust 单测 + 前端语法 + 诊断判据 + 界面冒烟
 CARGO_NET_OFFLINE=true bash scripts/test.sh   # 依赖已缓存时可离线跑
 ```
 
 脚本会把 MinGW 工具链加入 PATH，并把 Cargo 目标目录放到 ASCII 路径下，避免本仓库中文路径触发 GNU ld 的 `Invalid argument`。
+
+`tests/ui-smoke.test.js` 用 jsdom 加载真实的 `index.html` 与 `app.js`，把 Tauri 桥接替换成桩，然后核对每张写设备的卡片都有内联应用条、计数只跟本卡片的草稿走、分卡写入只发送本卡片的键、撤销能回到设备值。它是可选依赖：
+
+```bash
+npm install --no-save jsdom      # 只装到 node_modules，不写 package.json
+node tests/ui-smoke.test.js      # 未安装时输出 skipped 并以 0 退出
+```
 
 ## 命令行诊断
 

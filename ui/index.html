@@ -76,7 +76,9 @@
       </div>
       <div class="topbar-actions">
         <button id="btn-refresh" class="btn ghost">重新读取</button>
-        <button id="btn-apply" class="btn primary" title="Ctrl+Enter" disabled>应用更改</button>
+        <!-- Counting only. Clicking it scrolls to the first card with pending
+             changes; the write itself happens in that card's own bar. -->
+        <button id="btn-pending" class="pending-chip" title="没有未应用的改动" disabled>无待应用改动</button>
       </div>
     </header>
 
@@ -164,7 +166,7 @@
 
     <!-- dpi -->
     <section class="page" id="page-dpi">
-      <div class="card">
+      <div class="card" id="card-dpi">
         <div class="card-head">
           <h3>DPI 档位</h3>
           <span class="note">共 <b id="dpi-count">—</b> 档 · 步进 50 CPI · 上限 26000</span>
@@ -176,30 +178,38 @@
           </div>
         </div>
         <div id="dpi-list" class="dpi-list"></div>
+        <div class="card-actions">
+          <span class="pending" id="pending-dpi">无未应用改动</span>
+          <button class="btn ghost" id="btn-dpi-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-dpi-apply" disabled>应用</button>
+        </div>
       </div>
       <div class="card">
         <h3>说明</h3>
-        <p class="note">
-          八条档位记录一直都存在（<code>0x0C</code> 起，每档 4 字节），这个下拉框改的是设备里
-          <code>0x0080</code> 的「生效档位数」—— 决定按鼠标上的 DPI 键时循环到第几档为止。
-          同方案驱动把它做成可选项：Darmoshark 叫 <code>DPI Count</code>，Pulsar 的
-          <code>Config.ini</code> 里是 <code>DPIMaxGrade = 6</code>；本机出厂值是 7。
-        </p>
-        <p class="note">
-          高亮的是设备此刻正在使用的档位，鼠标上的 DPI 键切换后会即时跟手。
-          每档记录为 4 字节，末字节是 <code>0x55 - 前三个字节之和</code> 的校验；写入只发送变化的记录，最后补一帧提交帧。
-        </p>
-        <p class="note">
-          记录的前两个字节分别是 <b>X 轴</b>与 <b>Y 轴</b>的 CPI。官方驱动允许两轴不同，
-          所以读到不一致时这里会显示 <code>× Y</code>。本应用只写两轴相同的档位 ——
-          独立两轴的高字节编码还没有实测依据，猜错会让灵敏度变成另一个数量级。
-        </p>
+        <details class="why">
+          <summary>设计依据：档位记录、生效档位数与两轴 CPI</summary>
+          <p class="note">
+            八条档位记录一直都存在（<code>0x0C</code> 起，每档 4 字节），这个下拉框改的是设备里
+            <code>0x0080</code> 的「生效档位数」—— 决定按鼠标上的 DPI 键时循环到第几档为止。
+            同方案驱动把它做成可选项：Darmoshark 叫 <code>DPI Count</code>，Pulsar 的
+            <code>Config.ini</code> 里是 <code>DPIMaxGrade = 6</code>；本机出厂值是 7。
+          </p>
+          <p class="note">
+            高亮的是设备此刻正在使用的档位，鼠标上的 DPI 键切换后会即时跟手。
+            每档记录为 4 字节，末字节是 <code>0x55 - 前三个字节之和</code> 的校验；写入只发送变化的记录，最后补一帧提交帧。
+          </p>
+          <p class="note">
+            记录的前两个字节分别是 <b>X 轴</b>与 <b>Y 轴</b>的 CPI。官方驱动允许两轴不同，
+            所以读到不一致时这里会显示 <code>× Y</code>。本应用只写两轴相同的档位 ——
+            独立两轴的高字节编码还没有实测依据，猜错会让灵敏度变成另一个数量级。
+          </p>
+        </details>
       </div>
     </section>
 
     <!-- performance -->
     <section class="page" id="page-performance">
-      <div class="card">
+      <div class="card" id="card-sensor">
         <h3>传感器</h3>
         <div class="field">
           <label for="in-mode">性能模式</label>
@@ -207,10 +217,6 @@
             <select id="in-mode"></select>
           </div>
         </div>
-        <p class="note">
-          <code>0x00B9</code>，与 <code>0x00BA</code> 构成「值 + 校验」对。0 是本机出厂值；1 对应厂商的竞技固件；
-          2 的含义没有资料，列出来只是为了让读到的值能如实显示。
-        </p>
         <div class="field">
           <label for="in-debounce">按键防抖</label>
           <div class="field-control">
@@ -218,11 +224,6 @@
             <output id="out-debounce">8 ms</output>
           </div>
         </div>
-        <p class="note">
-          配置块里有<b>两个</b>防抖字节：<code>0x0084</code> 是厂商驱动编辑的那条 4 字节记录，
-          <code>0x00A9</code> 是「高级设置行」的第一个字节。本机实测两者互不影响 ——
-          写一个、读另一个，两个方向都不联动。出厂时两处都是 8，所以这里两个都写，避免改到固件不读的那一份。
-        </p>
         <div class="field">
           <label>运动同步</label>
           <div class="field-control">
@@ -251,11 +252,31 @@
             </select>
           </div>
         </div>
-        <p class="note">
-          LOD 的三个存储值不按大小排序：1 是「中」，2 是「高」，3 是「低」。本机读到的出厂值是 1（中）。
-        </p>
+        <!-- The six controls stay together; what explained each of them used to
+             sit between them and broke the scan. -->
+        <details class="why">
+          <summary>设计依据：寄存器地址、防抖双字节与 LOD 取值</summary>
+          <p class="note">
+            <code>0x00B9</code>，与 <code>0x00BA</code> 构成「值 + 校验」对。0 是本机出厂值；1 对应厂商的竞技固件；
+            2 的含义没有资料，列出来只是为了让读到的值能如实显示。
+          </p>
+          <p class="note">
+            配置块里有<b>两个</b>防抖字节：<code>0x0084</code> 是厂商驱动编辑的那条 4 字节记录，
+            <code>0x00A9</code> 是「高级设置行」的第一个字节。本机实测两者互不影响 ——
+            写一个、读另一个，两个方向都不联动。出厂时两处都是 8，所以这里两个都写，避免改到固件不读的那一份。
+          </p>
+          <p class="note">
+            LOD 的三个存储值不按大小排序：1 是「中」，2 是「高」，3 是「低」。本机读到的出厂值是 1（中）。
+          </p>
+        </details>
+        <div class="card-actions">
+          <span class="pending" id="pending-sensor">无未应用改动</span>
+          <button class="btn ghost" id="btn-sensor-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-sensor-apply" disabled>应用</button>
+        </div>
       </div>
-      <div class="card">
+
+      <div class="card" id="card-dpil">
         <div class="card-head">
           <h3>DPI 指示灯（滚轮灯）</h3>
           <span class="chip">0x4C–0x52</span>
@@ -285,27 +306,47 @@
             <output id="out-dpil-speed">3</output>
           </div>
         </div>
-        <p class="note">
-          鼠标上指示当前 DPI 档位的那颗灯。模式和总开关是两个字节（<code>0x4C</code> 与 <code>0x52</code>），写入时必须一起动 —— 只改模式、不动开关，灯还是不亮。
-          亮度不是线性刻度：滑杆 1–10 档经厂商对照表映射到字节（<code>0x10 / 0x1E×n / 0x80 / 0xE6 / 0xFF</code>）。
-          地址与编码来自同一闪存布局的 CompX 方案驱动，字节布局已在本机核对。
-        </p>
+        <details class="why">
+          <summary>设计依据：两个字节要一起写，亮度是非线性映射</summary>
+          <p class="note">
+            鼠标上指示当前 DPI 档位的那颗灯。模式和总开关是两个字节（<code>0x4C</code> 与 <code>0x52</code>），写入时必须一起动 —— 只改模式、不动开关，灯还是不亮。
+            亮度不是线性刻度：滑杆 1–10 档经厂商对照表映射到字节（<code>0x10 / 0x1E×n / 0x80 / 0xE6 / 0xFF</code>）。
+            地址与编码来自同一闪存布局的 CompX 方案驱动，字节布局已在本机核对。
+          </p>
+        </details>
+        <div class="card-actions">
+          <span class="pending" id="pending-dpil">无未应用改动</span>
+          <button class="btn ghost" id="btn-dpil-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-dpil-apply" disabled>应用</button>
+        </div>
       </div>
+
       <div class="card">
         <div class="card-head">
           <h3>回报率</h3>
-          <div class="row">
+          <span class="note" id="rate-current">—</span>
+        </div>
+        <div class="field">
+          <label for="in-rate">上报频率</label>
+          <div class="field-control">
             <select id="in-rate"></select>
-            <button class="btn primary" id="btn-rate-apply" disabled>应用</button>
           </div>
         </div>
         <p class="note" id="rate-note">读取中…</p>
-        <p class="note">
-          官方驱动与本程序同时连着同一只鼠标会互相打断对方的通信，用它之前请先退出官方 MetaHub。
-          协议值为 <code>08 / 04 / 02 / 01 / 10 / 20</code>，对应 125 至 4000 Hz，
-          来自第三方 FerrisPulse 对官方驱动的抓包，并在 4K 接收器上逐档写入、回读验证。
-          写入后本程序会重新读取 <code>0x0000</code> 与设备核对，核对不上就报错，不假装成功。
-        </p>
+        <details class="why">
+          <summary>设计依据：协议值来源与写入后的回读核对</summary>
+          <p class="note">
+            官方驱动与本程序同时连着同一只鼠标会互相打断对方的通信，用它之前请先退出官方 MetaHub。
+            协议值为 <code>08 / 04 / 02 / 01 / 10 / 20</code>，对应 125 至 4000 Hz，
+            来自第三方 FerrisPulse 对官方驱动的抓包，并在 4K 接收器上逐档写入、回读验证。
+            写入后本程序会重新读取 <code>0x0000</code> 与设备核对，核对不上就报错，不假装成功。
+          </p>
+        </details>
+        <div class="card-actions">
+          <span class="pending" id="pending-rate">无未应用改动</span>
+          <button class="btn ghost" id="btn-rate-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-rate-apply" disabled>应用</button>
+        </div>
       </div>
 
       <div class="card hidden" id="card-rgb">
@@ -328,17 +369,21 @@
           <label class="rgb-pick"><input type="color" id="in-rgb-2" value="#ffff00" /><span id="lbl-rgb-2">颜色 2</span></label>
           <label class="rgb-pick"><input type="color" id="in-rgb-3" value="#ff0000" /><span id="lbl-rgb-3">颜色 3</span></label>
         </div>
-        <div class="row">
-          <button class="btn primary" id="btn-rgb-apply">应用</button>
-          <button class="btn ghost" id="btn-rgb-revert">还原</button>
-        </div>
         <p class="note" id="rgb-note">读取中…</p>
-        <p class="note">
-          这是 4K 接收器上的三档指示灯，用命令 <code>0x14 / 0x15</code> 读写，
-          与官方驱动的 <code>CS_UsbServer_Set4KDongleRGB</code> 同一条链路。
-          三个颜色不是三颗灯，而是所选模式切换的三档 —— 电量模式下就是满电、半电、低电。
-          写入后本程序会重新读回核对，读不回来就如实说没有应答，不假装成功。
-        </p>
+        <details class="why">
+          <summary>设计依据：三档灯色与写入后的回读</summary>
+          <p class="note">
+            这是 4K 接收器上的三档指示灯，用命令 <code>0x14 / 0x15</code> 读写，
+            与官方驱动的 <code>CS_UsbServer_Set4KDongleRGB</code> 同一条链路。
+            三个颜色不是三颗灯，而是所选模式切换的三档 —— 电量模式下就是满电、半电、低电。
+            写入后本程序会重新读回核对，读不回来就如实说没有应答，不假装成功。
+          </p>
+        </details>
+        <div class="card-actions">
+          <span class="pending" id="pending-rgb">无未应用改动</span>
+          <button class="btn ghost" id="btn-rgb-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-rgb-apply" disabled>应用</button>
+        </div>
       </div>
 
       <div class="card hidden" id="card-longrange">
@@ -353,11 +398,14 @@
           </div>
         </div>
         <p class="note" id="longrange-note">读取中…</p>
-        <p class="note">
-          用 <code>0x16</code> 写入、<code>0x17</code> 读回，需要 10 字节载荷 —— 写 1 到 2 字节设备会直接回「拒绝」。
-          官方驱动同样只在无线模式下提供这一项，所以有线连接时这里不会出现。
-          代价是延迟，日常使用建议关闭。
-        </p>
+        <details class="why">
+          <summary>设计依据：0x16 写入、0x17 读回的 10 字节载荷</summary>
+          <p class="note">
+            用 <code>0x16</code> 写入、<code>0x17</code> 读回，需要 10 字节载荷 —— 写 1 到 2 字节设备会直接回「拒绝」。
+            官方驱动同样只在无线模式下提供这一项，所以有线连接时这里不会出现。
+            代价是延迟，日常使用建议关闭。
+          </p>
+        </details>
       </div>
 
       <div class="card hidden" id="card-profiles">
@@ -372,10 +420,13 @@
           </div>
         </div>
         <p class="note" id="profile-note">读取中…</p>
-        <p class="note">
-          鼠标内部保存的配置分组，切换后 DPI、灯效等整套一起变。写 <code>0x0f</code>、读 <code>0x0e</code>，
-          载荷是 1 字节的档位序号。设备不回应 <code>0x0e</code> 说明只有一组配置，卡片会自动隐藏。
-        </p>
+        <details class="why">
+          <summary>设计依据：0x0e / 0x0f 与单字节档位序号</summary>
+          <p class="note">
+            鼠标内部保存的配置分组，切换后 DPI、灯效等整套一起变。写 <code>0x0f</code>、读 <code>0x0e</code>，
+            载荷是 1 字节的档位序号。设备不回应 <code>0x0e</code> 说明只有一组配置，卡片会自动隐藏。
+          </p>
+        </details>
       </div>
 
       <div class="card">
@@ -399,42 +450,47 @@
     </section>
 
     <section class="page" id="page-buttons">
-      <div class="card">
+      <div class="card" id="card-keys">
         <div class="card-head">
           <h3>按键分配</h3>
-          <div class="row">
-            <button class="btn ghost" id="btn-keys-default">恢复默认</button>
-            <button class="btn primary" id="btn-keys-apply" disabled>应用修改</button>
-          </div>
+          <button class="btn ghost" id="btn-keys-default">恢复默认</button>
         </div>
         <div id="key-table" class="key-table"></div>
         <p class="note" id="keys-note">读取中…</p>
         <p class="note">
-          六个物理键的绑定存在配置块 <code>0x60–0x77</code>，每键一条 4 字节记录：
-          <code>[类别][参数高][参数低][校验]</code>。
-          动作表与同一闪存布局的 CompX 方案驱动逐字节核对，并在本机读出了全部默认绑定（左/右/中/后退/前进/DPI 循环），六条记录校验和全部吻合。
-          <code>0x78</code> 与 <code>0x7C</code> 还有两条格式完好的记录，但本机没有任何实体键接到那两个槽位，改动不会有可见效果，因此不在页面上列出。
-        </p>
-        <p class="note">
           安全限制：不允许把所有按键都改得不再是「左键」—— 一旦全部改掉，鼠标就没法点了。
           应用时先写入新增的左键，再解除旧的，所以「把左键换到另一个键上」可以一次完成。
         </p>
-        <p class="note">
-          「组合键或多媒体键…」是本机出厂留空、官方驱动也没给它做界面的那部分能力：每个按键在闪存
-          <code>0x0100 + 0x20 × 序号</code> 处有自己的 32 字节槽，按
-          <code>[事件数][事件…][校验]</code> 存一串 HID 键码 —— 修饰键也算独立事件，所以 Ctrl+C 是 4 个事件。
-          这条路径写两块地方：先写槽，再让按键记录指向它（类别 0x05），写完回读解码比对。
-          <b>本机实测有效</b>：把 DPI 键设成 Ctrl+C，按下后系统确实收到 Ctrl+C。
-        </p>
-        <p class="note">
-          「宏（多步按键序列）…」写的是 <code>0x0300</code> 起的独立区域（每按键一槽，384 字节），按键记录用类别
-          <code>0x06</code> 指向它。<b>本机实测有效</b>：把两步 F24 的宏绑到前进键，按下后系统收到两次 F24，
-          间隔与设定的 250 ms 吻合 —— 连延时字段都被采纳。
-        </p>
-        <p class="note">
-          「未在本机验证」分组里的动作同样出自那张类别表，但本机从未有人见过它们生效，其中几个连第二个字节的含义都是推测 ——
-          最坏情况是该键毫无反应，改回即可。<b>其中「纵向滚轮上/下」已在常用分组里</b>，因为它是纯鼠标动作、风险最低。
-        </p>
+        <details class="why">
+          <summary>设计依据：记录布局、组合键槽与宏槽</summary>
+          <p class="note">
+            六个物理键的绑定存在配置块 <code>0x60–0x77</code>，每键一条 4 字节记录：
+            <code>[类别][参数高][参数低][校验]</code>。
+            动作表与同一闪存布局的 CompX 方案驱动逐字节核对，并在本机读出了全部默认绑定（左/右/中/后退/前进/DPI 循环），六条记录校验和全部吻合。
+            <code>0x78</code> 与 <code>0x7C</code> 还有两条格式完好的记录，但本机没有任何实体键接到那两个槽位，改动不会有可见效果，因此不在页面上列出。
+          </p>
+          <p class="note">
+            「组合键或多媒体键…」是本机出厂留空、官方驱动也没给它做界面的那部分能力：每个按键在闪存
+            <code>0x0100 + 0x20 × 序号</code> 处有自己的 32 字节槽，按
+            <code>[事件数][事件…][校验]</code> 存一串 HID 键码 —— 修饰键也算独立事件，所以 Ctrl+C 是 4 个事件。
+            这条路径写两块地方：先写槽，再让按键记录指向它（类别 0x05），写完回读解码比对。
+            <b>本机实测有效</b>：把 DPI 键设成 Ctrl+C，按下后系统确实收到 Ctrl+C。
+          </p>
+          <p class="note">
+            「宏（多步按键序列）…」写的是 <code>0x0300</code> 起的独立区域（每按键一槽，384 字节），按键记录用类别
+            <code>0x06</code> 指向它。<b>本机实测有效</b>：把两步 F24 的宏绑到前进键，按下后系统收到两次 F24，
+            间隔与设定的 250 ms 吻合 —— 连延时字段都被采纳。
+          </p>
+          <p class="note">
+            「未在本机验证」分组里的动作同样出自那张类别表，但本机从未有人见过它们生效，其中几个连第二个字节的含义都是推测 ——
+            最坏情况是该键毫无反应，改回即可。<b>其中「纵向滚轮上/下」已在常用分组里</b>，因为它是纯鼠标动作、风险最低。
+          </p>
+        </details>
+        <div class="card-actions">
+          <span class="pending" id="pending-keys">无未应用改动</span>
+          <button class="btn ghost" id="btn-keys-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-keys-apply" disabled>应用修改</button>
+        </div>
       </div>
     </section>
 
@@ -453,10 +509,13 @@
           <button class="btn primary" id="btn-pair">开始配对</button>
           <span class="note" id="pair-note">对码期间鼠标会暂时失去响应，几秒后自动连回来，属正常现象。</span>
         </div>
-        <p class="note">
-          按键方式取自官方驱动内置的配对提示原文：「请让鼠标进入配对状态（同时按住左中右键3秒，
-          直至对码指示灯快闪），并靠近接收器」。固件升级则反过来，<b>只有有线模式下才能进行</b>。
-        </p>
+        <details class="why">
+          <summary>按键方式的出处（官方驱动提示原文）· 升级只支持有线</summary>
+          <p class="note">
+            按键方式取自官方驱动内置的配对提示原文：「请让鼠标进入配对状态（同时按住左中右键3秒，
+            直至对码指示灯快闪），并靠近接收器」。固件升级则反过来，<b>只有有线模式下才能进行</b>。
+          </p>
+        </details>
         <p class="note">
           如果鼠标当前已经能通过 2.4G 正常移动光标，说明它和这个接收器已经是配对好的一对，
           <b>不需要重新配对</b>——重新配对会先断开现有连接，只在换接收器或丢失绑定时才需要做。
@@ -503,10 +562,13 @@
           <li><span>接收器主控（MCU）</span><b id="fw-mcu-dongle">—</b></li>
           <li><span>CID / MID</span><b id="fw-ids">—</b></li>
         </ul>
-        <p class="note">
-          鼠标固件通过协议命令 0x12 读取；接收器固件来自 USB 描述符的 bcdDevice ——
-          厂商协议里没有让接收器报告自身版本的命令。CID/MID 由命令 0x01 读出。
-        </p>
+        <details class="why">
+          <summary>这三个值分别从哪里读出来</summary>
+          <p class="note">
+            鼠标固件通过协议命令 0x12 读取；接收器固件来自 USB 描述符的 bcdDevice ——
+            厂商协议里没有让接收器报告自身版本的命令。CID/MID 由命令 0x01 读出。
+          </p>
+        </details>
       </div>
 
       <div class="card">
@@ -536,11 +598,6 @@
       <div class="card">
         <h3>刷写是怎么工作的</h3>
         <p class="note">
-          厂商的升级引擎（<code>HIDUsb.dll</code>，32 位）已经随本应用内置，刷写时由一个
-          32 位辅助进程驱动它：它会从固件头里读出 bootloader 的 HID 路径与三条命令，
-          让设备自行重启进 boot，再整包写入并校验 —— 与官方驱动走的是同一条链路。
-        </p>
-        <p class="note">
           <b>刷写前必须确认：</b>鼠标切到<b>有线模式</b>并插好数据线（官方要求升级只在有线下进行），
           电量充足，过程中不要拔线、不要关机。刷写失败通常可以重试；
           但写错不匹配的固件包会让设备无法启动 —— 所以芯片与 CID/MID 校验不通过的包，这里根本不会让你点刷写。
@@ -549,6 +606,14 @@
           官方没有开放固件下载（MetaHub 的 <code>&lt;upgrade url=""&gt;</code> 为空），
           固件包 <code>.bin</code> 需要从官方渠道单独获取。拿到后先用上面的校验核对。
         </p>
+        <details class="why">
+          <summary>刷写链路：内置的厂商升级引擎</summary>
+          <p class="note">
+            厂商的升级引擎（<code>HIDUsb.dll</code>，32 位）已经随本应用内置，刷写时由一个
+            32 位辅助进程驱动它：它会从固件头里读出 bootloader 的 HID 路径与三条命令，
+            让设备自行重启进 boot，再整包写入并校验 —— 与官方驱动走的是同一条链路。
+          </p>
+        </details>
       </div>
     </section>
 

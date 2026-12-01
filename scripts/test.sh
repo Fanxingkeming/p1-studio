@@ -40,3 +40,7 @@ done
 cargo test --manifest-path "$ROOT/src-tauri/Cargo.toml" --locked "$@"
 node --check "$ROOT/ui/app.js"
 node "$ROOT/tests/poke-verdict.test.js"
+# Needs jsdom; the test exits 0 with a "skipped" line when it is absent, so a
+# clean checkout still passes. Install with:
+#   npm install --no-save jsdom
+node "$ROOT/tests/ui-smoke.test.js"

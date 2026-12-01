@@ -355,6 +355,28 @@ html, body {
 .sub { margin: 2px 0 0; color: var(--text-faint); font-size: 12.5px; }
 .topbar-actions { display: flex; gap: 8px; }
 
+/* The top bar no longer applies anything: every card that writes to the device
+   carries its own apply bar. This chip only counts what is still pending and
+   jumps to the first card that has it. */
+.pending-chip {
+  padding: 8px 12px;
+  border-radius: .5rem;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: default;
+}
+.pending-chip.dirty {
+  border-style: solid;
+  border-color: var(--accent-chip-line);
+  background: var(--accent-chip);
+  color: var(--accent);
+  cursor: pointer;
+}
+.pending-chip.dirty:hover { border-color: var(--accent); }
+
 .banner {
   margin-top: 14px;
   padding: 10px 14px;
@@ -607,8 +629,12 @@ html, body {
 .rgb-pick input[type='color']::-webkit-color-swatch-wrapper { padding: 3px; }
 .rgb-pick input[type='color']::-webkit-color-swatch { border: none; border-radius: 6px; }
 
-.field { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--hairline-soft); }
-.field:last-of-type { border-bottom: 0; }
+/* Dividers sit *between* rows, not under the last one. The old rule used
+   `:last-of-type` to drop the final border, which broke as soon as a card ended
+   with anything other than a field (the collapsed 设计依据 block and the apply
+   bar are both siblings). */
+.field { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; }
+.field + .field { border-top: 1px solid var(--hairline-soft); }
 .field label { color: var(--label); }
 .field-control { display: flex; align-items: center; gap: 10px; }
 .field output { min-width: 56px; text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
@@ -648,6 +674,66 @@ input[type="range"] { width: 190px; accent-color: var(--accent); }
 
 .note { color: var(--text-faint); font-size: 12px; margin: 10px 0 0; }
 .note code, .raw code { background: var(--input-bg); padding: 1px 5px; border-radius: 5px; font-size: 11.5px; }
+
+/* ── card apply bar ───────────────────────────────────── */
+
+/* One rule for every writing card: pending count on the left, discard and apply
+   on the right. Previously the global "应用更改" sat in the top bar while rate,
+   RGB and the key table each had their own button in a card head — three
+   different answers to "where do I save this?". */
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline-soft);
+}
+.card-actions .pending { margin-right: auto; font-size: 12px; color: var(--text-faint); }
+.card-actions .pending.dirty { color: var(--accent); font-weight: 600; }
+.card-actions .btn { padding: 6px 12px; font-size: 13px; }
+
+/* Jumped-to card: a short border pulse so the eye lands where the count came from. */
+.card.flash { animation: flash 900ms ease-out 1; }
+@keyframes flash {
+  0%, 55% { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-chip-line), var(--shadow); }
+  100% { border-color: var(--card-line); box-shadow: var(--shadow); }
+}
+
+/* ── collapsed rationale ──────────────────────────────── */
+
+/* The protocol source, the byte layout, the measurement behind a control. It has
+   to stay reachable — it is why the app can be trusted — but it does not have to
+   be read on the way to the control. */
+details.why {
+  margin-top: 12px;
+  border-top: 1px solid var(--hairline-soft);
+  padding-top: 4px;
+}
+details.why > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+details.why > summary::-webkit-details-marker { display: none; }
+details.why > summary::before {
+  content: "▸";
+  font-size: 10px;
+  line-height: 1;
+  display: inline-block;
+  transition: transform .15s ease;
+}
+details.why[open] > summary::before { transform: rotate(90deg); }
+details.why > summary:hover,
+details.why[open] > summary { color: var(--text-dim); }
+details.why .note { margin-top: 8px; }
+details.why .note:first-of-type { margin-top: 4px; }
 
 /* ── button assignment table ──────────────────────────── */
 

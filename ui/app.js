@@ -241,19 +241,180 @@ function pending() {
 
 let lastPendingKeys = '';
 
+/**
+ * The cards that own draft keys and carry an inline apply bar.
+ *
+ * One list drives three things: which keys a card writes, what its bar says, and
+ * where the top-bar counter jumps to. Before this, the same draft was written by
+ * a global button in the top bar, so a change made on the DPI page had to be
+ * found and confirmed somewhere else on screen.
+ */
+const CARD_SCOPES = [
+  {
+    key: 'dpi',
+    label: 'DPI 档位',
+    card: 'card-dpi',
+    pending: 'pending-dpi',
+    apply: 'btn-dpi-apply',
+    revert: 'btn-dpi-revert',
+    keys: ['stageCount', 'dpiStages', 'activeStage'],
+  },
+  {
+    key: 'sensor',
+    label: '传感器',
+    card: 'card-sensor',
+    pending: 'pending-sensor',
+    apply: 'btn-sensor-apply',
+    revert: 'btn-sensor-revert',
+    keys: ['sensorMode', 'debounce', 'motionSync', 'rippleControl', 'angleSnapping', 'lod'],
+  },
+  {
+    key: 'dpil',
+    label: 'DPI 指示灯',
+    card: 'card-dpil',
+    pending: 'pending-dpil',
+    apply: 'btn-dpil-apply',
+    revert: 'btn-dpil-revert',
+    keys: ['dpiLightMode', 'dpiLightBrightness', 'dpiLightSpeed'],
+  },
+];
+
+/** Draft keys that belong to one card, already filtered against the snapshot. */
+function pendingIn(keys) {
+  const all = pending();
+  const out = {};
+  for (const key of keys) {
+    if (all[key] !== undefined) out[key] = all[key];
+  }
+  return out;
+}
+
+const scopeOf = (key) => CARD_SCOPES.find((s) => s.key === key);
+
+/** The rate picker writes on its own command, so its "dirty" is a value compare. */
+function rateDirty() {
+  if (!state.online || !state.snapshot) return false;
+  const rates = (state.info && state.info.reportRates) || [];
+  const value = Number($('in-rate').value);
+  if (!rates.includes(value)) return false;
+  return value !== state.snapshot.rateHz;
+}
+
+/** Same for the receiver LED: compare the three colours and the mode. */
+function rgbDirty() {
+  const cur = state.rgbOriginal;
+  if (!state.online || !cur) return false;
+  return Number($('in-rgb-mode').value) !== cur.mode
+    || $('in-rgb-1').value !== cur.color1
+    || $('in-rgb-2').value !== cur.color2
+    || $('in-rgb-3').value !== cur.color3;
+}
+
+const keysDirty = () => Object.keys(state.keyDraft).length;
+
+/** Write "n 项未应用" into a card bar and enable/disable its two buttons. */
+function paintBar(scope, count) {
+  const span = $(scope.pending);
+  if (span) {
+    span.textContent = count ? `${count} 项未应用` : '无未应用改动';
+    span.classList.toggle('dirty', count > 0);
+  }
+  const blocked = state.busy || !state.online || count === 0;
+  const apply = $(scope.apply);
+  const revert = $(scope.revert);
+  if (apply) apply.disabled = blocked;
+  if (revert) revert.disabled = blocked;
+}
+
+/**
+ * One pass over every writing card: counts, button states and the top-bar chip.
+ *
+ * Called from `edit()`, from the periodic poll, and after every read or write —
+ * so it only ever reads state and never writes to the device itself.
+ */
 function refreshApplyButton() {
-  const keys = Object.keys(pending());
-  $('btn-apply').disabled = state.busy || !state.online || keys.length === 0;
-  $('btn-apply').textContent = keys.length ? `应用更改 (${keys.length})` : '应用更改';
+  const all = pending();
+  let total = Object.keys(all).length;
+
+  for (const scope of CARD_SCOPES) {
+    paintBar(scope, scope.keys.filter((k) => all[k] !== undefined).length);
+  }
+
+  const rate = rateDirty();
+  const rgb = rgbDirty();
+  const keys = keysDirty();
+  if (rate) total += 1;
+  if (rgb) total += 1;
+  total += keys;
+
+  paintBar(
+    { pending: 'pending-rate', apply: 'btn-rate-apply', revert: 'btn-rate-revert' },
+    rate ? 1 : 0,
+  );
+  paintBar(
+    { pending: 'pending-rgb', apply: 'btn-rgb-apply', revert: 'btn-rgb-revert' },
+    rgb ? 1 : 0,
+  );
+  paintBar(
+    { pending: 'pending-keys', apply: 'btn-keys-apply', revert: 'btn-keys-revert' },
+    keys,
+  );
+  // These three have their own wording ("应用修改"), so only the count is shared.
+  const keysBtn = $('btn-keys-apply');
+  if (keysBtn) keysBtn.textContent = keys ? `应用修改 (${keys})` : '应用修改';
+
+  const chip = $('btn-pending');
+  if (chip) {
+    chip.textContent = total ? `${total} 项待应用` : '无待应用改动';
+    chip.disabled = total === 0;
+    chip.classList.toggle('dirty', total > 0);
+    chip.title = total ? '跳到第一个有待应用改动的卡片' : '没有未应用的改动';
+  }
+
   // Logged only on change: a pending key nobody edited is a bug, and this is the
   // only place it would show up outside a dev console.
-  const sig = keys.join(',');
+  const sig = Object.keys(all).join(',');
   if (sig !== lastPendingKeys) {
     lastPendingKeys = sig;
     if (sig) {
-      logLine(`待应用：${sig} → ${JSON.stringify(pending())}`);
+      logLine(`待应用：${sig} → ${JSON.stringify(all)}`);
     }
   }
+}
+
+/** Drop one card's draft edits and repaint everything from the device snapshot. */
+function revertScope(key) {
+  const scope = scopeOf(key);
+  if (!scope) return;
+  for (const field of scope.keys) delete state.draft[field];
+  renderAll();
+  refreshApplyButton();
+  toast('ok', `已撤销「${scope.label}」的未应用改动`);
+}
+
+/** Highlight a card, switching to its page first when it lives on another one. */
+function revealCard(card) {
+  if (!card) return;
+  const page = card.closest('.page');
+  if (page && !page.classList.contains('active')) {
+    switchPage(page.id.replace(/^page-/, ''));
+  }
+  card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  card.classList.remove('flash');
+  void card.offsetWidth;
+  card.classList.add('flash');
+}
+
+/** The card the top-bar counter points at: first one with anything pending. */
+function firstPendingCard() {
+  const all = pending();
+  for (const scope of CARD_SCOPES) {
+    if (scope.keys.some((k) => all[k] !== undefined)) return $(scope.card);
+  }
+  if (rateDirty()) return $('in-rate').closest('.card');
+  if (rgbDirty()) return $('card-rgb');
+  if (keysDirty()) return $('card-keys');
+  return null;
 }
 
 function edit(key, value) {
@@ -607,6 +768,9 @@ async function markOffline(reason) {
   });
   $('m-battery-bar').style.width = '0%';
   $('m-battery-hint').textContent = '';
+  // Nothing can be written while the link is down, so every inline apply bar
+  // has to go dead too — not just the four buttons listed above.
+  refreshApplyButton();
   const message = reason || WAKE_HINT;
   banner(message, true, {
     label: isMissingDevice(message) ? '重新检测' : '唤醒设备',
@@ -1215,10 +1379,7 @@ function buildMacroEditor(row) {
 }
 
 function refreshKeysButton() {
-  const dirty = Object.keys(state.keyDraft).length;
-  const btn = $('btn-keys-apply');
-  btn.disabled = state.busy || !state.online || dirty === 0;
-  btn.textContent = dirty ? `应用修改 (${dirty})` : '应用修改';
+  refreshApplyButton();
 }
 
 function renderButtons() {
@@ -1643,19 +1804,16 @@ function updateRateButton() {
   const value = Number($('in-rate').value);
   const current = state.snapshot ? state.snapshot.rateHz : null;
   const btn = $('btn-rate-apply');
+  $('rate-current').textContent = current ? `当前 ${current} Hz` : '—';
   if (!state.online) {
-    btn.disabled = true;
     btn.title = '鼠标未在线';
-    return;
-  }
-  if (!rates.includes(value)) {
-    btn.disabled = true;
+  } else if (!rates.includes(value)) {
     btn.title = '这个档位在本端点上没有实测依据，不提供写入';
-    return;
+  } else {
+    // Nothing to do when the device is already there: a write costs it a pause.
+    btn.title = value === current ? '设备已是该回报率' : '';
   }
-  // Nothing to do: the device is already there, and a write costs it a pause.
-  btn.disabled = value === current;
-  btn.title = btn.disabled ? '设备已是该回报率' : '';
+  refreshApplyButton();
 }
 
 // ── receiver LED ─────────────────────────────────────────────────────────
@@ -1696,15 +1854,10 @@ function updateRgbLabels() {
 
 /** Only offer a write when something actually differs from what is stored. */
 function updateRgbButton() {
-  const cur = state.rgbOriginal;
-  const same = cur
-    && Number($('in-rgb-mode').value) === cur.mode
-    && $('in-rgb-1').value === cur.color1
-    && $('in-rgb-2').value === cur.color2
-    && $('in-rgb-3').value === cur.color3;
-  $('btn-rgb-apply').disabled = !state.online || same;
+  const same = !rgbDirty();
   $('btn-rgb-apply').title = same ? '与设备当前灯效一致' : '';
-  $('btn-rgb-revert').disabled = !state.online || same;
+  $('btn-rgb-revert').title = same ? '' : '恢复成接收器当前的三档灯色';
+  refreshApplyButton();
 }
 
 function currentRgbPick() {
@@ -1749,8 +1902,9 @@ async function applyDongleRgb() {
   } finally {
     state.busy = false;
     btn.textContent = '应用';
+    // updateRgbButton already repaints every bar; calling refresh again here
+    // just doubled the work on each write.
     updateRgbButton();
-    refreshApplyButton();
   }
 }
 
@@ -1773,8 +1927,9 @@ async function revertDongleRgb() {
   } finally {
     state.busy = false;
     btn.textContent = '应用';
+    // updateRgbButton already repaints every bar; calling refresh again here
+    // just doubled the work on each write.
     updateRgbButton();
-    refreshApplyButton();
   }
 }
 
@@ -1989,17 +2144,26 @@ function renderSensorMode() {
 
 // ── actions ─────────────────────────────────────────────────────────────
 
-async function applyChanges() {
-  const patch = pending();
+async function applyChanges(scopeKey) {
+  // Without a scope this writes everything pending. Every current caller passes
+  // a card key; the fallback stays because the command itself is per-patch and
+  // a future "apply all" needs no new backend call.
+  const scope = scopeKey ? scopeOf(scopeKey) : null;
+  const patch = scope ? pendingIn(scope.keys) : pending();
   if (Object.keys(patch).length === 0) return;
+  const btn = scope ? $(scope.apply) : null;
+  const label = btn ? btn.textContent : '';
   state.busy = true;
   refreshApplyButton();
-  $('btn-apply').textContent = '正在写入…';
+  if (btn) btn.textContent = '正在写入…';
   banner('正在写入设备。写入期间接收器会短暂进入待机，最多需要十几秒读回验证，请不要关闭窗口。');
   try {
     const result = await invoke('apply', { patch });
     adoptSnapshot(result.snapshot);
-    state.draft = {};
+    // Only the keys that were actually written leave the draft. Clearing the
+    // whole thing was right when one button wrote every card; now it would
+    // silently discard edits the user made on another card.
+    for (const key of Object.keys(patch)) delete state.draft[key];
     renderAll();
     banner('');
     toast('ok', `已写入并验证通过（${result.frames} 帧数据 + 1 帧提交）`);
@@ -2012,6 +2176,7 @@ async function applyChanges() {
     await loadConfig();
   } finally {
     state.busy = false;
+    if (btn) btn.textContent = label;
     refreshApplyButton();
   }
 }
@@ -2121,7 +2286,26 @@ async function boot() {
   for (const btn of document.querySelectorAll('.nav-item')) {
     btn.addEventListener('click', () => switchPage(btn.dataset.page));
   }
-  $('btn-apply').addEventListener('click', applyChanges);
+  // Every writing card owns its own apply bar; the top bar only counts.
+  for (const scope of CARD_SCOPES) {
+    $(scope.apply).addEventListener('click', () => void applyChanges(scope.key));
+    $(scope.revert).addEventListener('click', () => revertScope(scope.key));
+  }
+  $('btn-pending').addEventListener('click', () => {
+    const card = firstPendingCard();
+    if (card) revealCard(card);
+  });
+  $('btn-rate-revert').addEventListener('click', () => {
+    if (!state.snapshot) return;
+    $('in-rate').value = String(state.snapshot.rateHz ?? '');
+    updateRateButton();
+  });
+  $('btn-keys-revert').addEventListener('click', () => {
+    state.keyDraft = {};
+    renderButtons();
+    refreshApplyButton();
+    toast('ok', '已撤销未应用的按键改动');
+  });
   $('btn-refresh').addEventListener('click', async () => {
     await loadDevice();
     await loadConfig();
@@ -2255,12 +2439,24 @@ async function boot() {
   }, 500);
 }
 
-// Keyboard shortcuts: Ctrl+Enter applies, F5 / Ctrl+R re-reads. The apply button
-// is the one action worth reaching without the mouse.
+// Keyboard shortcuts: Ctrl+Enter applies the first card that has pending work,
+// F5 / Ctrl+R re-reads. "Apply" now belongs to a card, so the shortcut follows
+// the top-bar counter to the same target instead of writing everything blindly.
 window.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault();
-    if (!$('btn-apply').disabled) void applyChanges();
+    const card = firstPendingCard();
+    if (!card) return;
+    const scope = CARD_SCOPES.find((s) => $(s.card) === card);
+    if (scope) {
+      void applyChanges(scope.key);
+    } else if (card === $('card-rgb')) {
+      void applyDongleRgb();
+    } else if (card === $('card-keys')) {
+      void applyKeyDraft();
+    } else {
+      void applyReportRate();
+    }
     return;
   }
   if (event.key === 'F5' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r')) {
