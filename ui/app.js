@@ -482,10 +482,23 @@ function diffRows(scopeKey) {
     return rows;
   }
   if (scopeKey === 'keys') {
+    const unverified = keyGroups().unverified;
     for (const [index, action] of Object.entries(state.keyDraft)) {
       const row = keyRows()[Number(index)];
       if (!row) continue;
-      rows.push({ name: row.name, from: row.action, to: action });
+      // A combo/macro draft is an object; its preview text is what the user
+      // picked, and "undefined" in the diff list tells nobody anything.
+      const to = typeof action === 'string'
+        ? action
+        : (action.macro ? macroPreview(action) : comboPreview(action));
+      rows.push({
+        name: row.name,
+        from: row.action,
+        to,
+        warn: typeof action === 'string' && unverified.includes(action)
+          ? '未在本机验证，可能无反应'
+          : '',
+      });
     }
     return rows;
   }
@@ -1479,6 +1492,15 @@ function renderDpi() {
     const idx = document.createElement('div');
     idx.className = 'dpi-idx';
     idx.textContent = index + 1;
+    // The per-stage colour is read-only (its write path is unmeasured), and it
+    // used to take a whole 132 px column — a dot plus a tooltip keeps the fact
+    // visible and gives the width back to the CPI input and slider.
+    const hex = state.snapshot?.colors?.[index] ?? '#000000';
+    const dot = document.createElement('span');
+    dot.className = 'swatch-dot';
+    dot.style.background = hex;
+    dot.title = `设备中的档位颜色 ${hex}（只读：写入尚未验证）`;
+    idx.append(dot);
 
     const input = document.createElement('input');
     input.type = 'number';
@@ -1529,15 +1551,6 @@ function renderDpi() {
       renderOverview();
     });
 
-    const colorCell = document.createElement('div');
-    colorCell.className = 'dpi-color';
-    const hex = state.snapshot?.colors?.[index] ?? '#000000';
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = hex;
-    swatch.title = `设备中的档位颜色 ${hex}（只读）`;
-    colorCell.append(swatch, document.createTextNode(hex.slice(1).toUpperCase()));
-
     const action = document.createElement(index === active ? 'span' : 'button');
     if (index === active) {
       action.className = 'dpi-badge';
@@ -1551,7 +1564,7 @@ function renderDpi() {
       });
     }
 
-    row.append(idx, xCell, slider, colorCell, action);
+    row.append(idx, xCell, slider, action);
     list.append(row);
   });
 }
@@ -1598,6 +1611,51 @@ function macroPreview(entry) {
   if (!entry.macro) return '';
   const name = entry.name ? `${entry.name} · ` : '';
   return `宏：${name}${entry.steps.length} 步`;
+}
+
+/** The macro the device holds in this button's slot, from the last full read. */
+function storedMacro(index) {
+  const list = state.snapshot?.macros ?? [];
+  return list.find((m) => m && m.slot === index) ?? null;
+}
+
+/**
+ * Editor draft from a stored macro.
+ *
+ * `view.parsed` is the decoder's structured steps — the human-readable lines
+ * cannot be turned back into checkboxes and delays, which is exactly why the
+ * editor used to open blank on a macro that was already on the device.
+ */
+function macroDraftFromView(view, row) {
+  const g = keyGroups();
+  const steps = (view.parsed ?? []).map((p) => ({
+    mods: p.modifiers ?? 0,
+    usage: p.usage,
+    keyboard: p.keyboard !== false,
+    delayMs: p.delayMs ?? 100,
+  }));
+  return {
+    macro: true,
+    name: view.name ?? '',
+    // The repeat count lives in the button record (param_lo), not the macro
+    // region, so it comes from the row rather than the view.
+    repeat: ((row?.param ?? 0) & 0xff) || 1,
+    steps: steps.length
+      ? steps
+      : [{ mods: 0, usage: g.keys[0]?.usage ?? 0x04, keyboard: true, delayMs: 100 }],
+  };
+}
+
+/** Draft steps as the decoder returns them, for comparing against the device. */
+function macroStepsEqual(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((step, i) => {
+    const other = b[i];
+    return (step.mods ?? 0) === (other.modifiers ?? 0)
+      && step.usage === other.usage
+      && (step.keyboard !== false) === (other.keyboard !== false)
+      && (step.delayMs ?? 0) === (other.delayMs ?? 0);
+  });
 }
 
 /** `Ctrl+C`, `播放/暂停` … from the numbers the backend expects back. */
@@ -1718,12 +1776,38 @@ function buildMacroEditor(row) {
   name.placeholder = '宏名称';
   name.maxLength = limit.nameChars;
   name.value = entry.name ?? '';
-  name.addEventListener('input', () => { entry.name = name.value; });
+  name.addEventListener('input', () => { entry.name = name.value; refreshStatus(); });
   const repeat = document.createElement('select');
   for (const option of MACRO_REPEATS) repeat.append(new Option(option.label, String(option.value)));
   repeat.value = String(entry.repeat ?? 1);
-  repeat.addEventListener('change', () => { entry.repeat = Number(repeat.value); });
+  if (repeat.selectedIndex < 0) {
+    // A repeat count the menu does not list (the firmware accepts 1–253).
+    repeat.append(new Option(`执行 ${entry.repeat} 次`, String(entry.repeat)));
+    repeat.value = String(entry.repeat);
+  }
+  repeat.addEventListener('change', () => { entry.repeat = Number(repeat.value); refreshStatus(); });
   head.append(name, repeat);
+
+  // What the device holds, and whether the draft has drifted from it. Without
+  // this line the editor could show steps but never say whether they are the
+  // ones that will be overwritten.
+  const stored = storedMacro(row.index);
+  const status = document.createElement('span');
+  status.className = 'note macro-status';
+  const refreshStatus = () => {
+    if (!stored) {
+      status.textContent = '设备里这个键没有绑定宏，这是新建';
+      status.classList.remove('dirty');
+      return;
+    }
+    const storedSteps = stored.parsed ?? [];
+    const storedTotal = storedSteps.reduce((n, p) => n + (p.delayMs ?? 0), 0);
+    const same = macroStepsEqual(entry.steps, storedSteps)
+      && (entry.name ?? '') === (stored.name ?? '')
+      && (((row.param ?? 0) & 0xff) || 1) === (entry.repeat ?? 1);
+    status.textContent = `设备现有 ${storedSteps.length} 步 · 合计 ${storedTotal} ms · ${same ? '与草稿一致' : '已修改'}`;
+    status.classList.toggle('dirty', !same);
+  };
 
   const list = document.createElement('div');
   list.className = 'macro-steps';
@@ -1734,6 +1818,7 @@ function buildMacroEditor(row) {
     const used = macroEvents(entry.steps);
     counter.textContent = `${entry.steps.length} 步 · ${used} / ${limit.maxEvents} 个事件`;
     counter.classList.toggle('over', used > limit.maxEvents);
+    refreshStatus();
   };
 
   const stepRow = (step, at) => {
@@ -1770,6 +1855,7 @@ function buildMacroEditor(row) {
       const [kind, raw] = key.value.split(':');
       step.keyboard = kind === 'k';
       step.usage = Number(raw);
+      refreshCount();
     });
 
     const delay = document.createElement('input');
@@ -1781,6 +1867,7 @@ function buildMacroEditor(row) {
     delay.title = '这一步按住多久（毫秒）';
     delay.addEventListener('input', () => {
       step.delayMs = Math.max(limit.minDelay, Number(delay.value) || limit.minDelay);
+      refreshCount();
     });
 
     const unit = document.createElement('span');
@@ -1813,7 +1900,32 @@ function buildMacroEditor(row) {
     entry.steps.push({ mods: 0, usage: g.keys[0]?.usage ?? 0x04, keyboard: true, delayMs: 100 });
     renderButtons();
   });
-  actions.append(add, counter);
+  // Reads the slot back out of the device and replaces the draft with it —
+  // the escape hatch when the snapshot is stale or the user wants to start over.
+  const reload = document.createElement('button');
+  reload.className = 'btn ghost tiny';
+  reload.textContent = '从设备读取';
+  reload.title = '丢弃当前草稿，读回设备里这个槽位的宏';
+  reload.disabled = !state.online;
+  reload.addEventListener('click', async () => {
+    reload.disabled = true;
+    try {
+      const view = await invoke('read_macro', { slot: row.index });
+      if (!view || !(view.parsed ?? []).length) {
+        toast('err', '设备里这个槽位没有可读的宏');
+        return;
+      }
+      state.keyDraft[row.index] = macroDraftFromView(view, row);
+      renderButtons();
+      toast('ok', `已读回宏「${view.name || '未命名'}」· ${view.parsed.length} 步`);
+    } catch (e) {
+      toast('err', `${e}`);
+    } finally {
+      reload.disabled = false;
+    }
+  });
+
+  actions.append(add, reload, counter);
   refreshCount();
 
   const hint = document.createElement('span');
@@ -1822,7 +1934,7 @@ function buildMacroEditor(row) {
     + '本机实测有效：把两步 F24 的宏绑到前进键，按下后系统收到两次 F24、间隔与设定的 250 ms 一致 —— '
     + '也就是说延时字段也被采纳。改回普通动作不会留下副作用。';
 
-  box.append(head, list, actions, hint);
+  box.append(head, status, list, actions, hint);
   return box;
 }
 
@@ -1871,7 +1983,9 @@ function renderButtons() {
     plain.label = '常用';
     for (const label of g.actions) plain.append(new Option(label, label));
     const extra = document.createElement('optgroup');
-    extra.label = '未在本机验证';
+    // The plain label was easy to scroll past inside a long dropdown; the
+    // consequence has to be in the label itself.
+    extra.label = '未在本机验证（可能无反应）';
     for (const label of g.unverified) extra.append(new Option(label, label));
     const special = document.createElement('optgroup');
     special.label = '键盘 / 多媒体 / 宏';
@@ -1892,12 +2006,18 @@ function renderButtons() {
           combo: true, mods: 0, usage: g.keys[0]?.usage ?? 0x04, consumer: false,
         };
       } else if (select.value === MACRO_CHOICE) {
-        state.keyDraft[row.index] = {
-          macro: true,
-          name: '',
-          repeat: 1,
-          steps: [{ mods: 0, usage: g.keys[0]?.usage ?? 0x04, keyboard: true, delayMs: 100 }],
-        };
+        // Re-open what the device holds instead of dropping the user into a
+        // blank editor: the only way to fix one delay used to be rewriting the
+        // whole macro from memory.
+        const view = storedMacro(row.index);
+        state.keyDraft[row.index] = view
+          ? macroDraftFromView(view, row)
+          : {
+            macro: true,
+            name: '',
+            repeat: 1,
+            steps: [{ mods: 0, usage: g.keys[0]?.usage ?? 0x04, keyboard: true, delayMs: 100 }],
+          };
       } else {
         state.keyDraft[row.index] = select.value;
       }
@@ -1906,8 +2026,17 @@ function renderButtons() {
     });
 
     line.append(name, select);
-    if (state.keyDraft[row.index]?.combo) line.append(buildComboEditor(row));
-    if (state.keyDraft[row.index]?.macro) line.append(buildMacroEditor(row));
+    // A choice from the unverified group gets a tag beside the dropdown, not
+    // just a small-print group header three scrolls away.
+    const chosen = state.keyDraft[row.index];
+    if (typeof chosen === 'string' && g.unverified.includes(chosen)) {
+      const tag = document.createElement('span');
+      tag.className = 'warn-tag';
+      tag.textContent = '未验证 · 可能无反应';
+      line.append(tag);
+    }
+    if (chosen?.combo) line.append(buildComboEditor(row));
+    if (chosen?.macro) line.append(buildMacroEditor(row));
     table.append(line);
   }
 
@@ -2199,6 +2328,7 @@ function renderPerformance() {
   if (!state.snapshot) return;
   $('in-debounce').value = String(draft.debounce ?? 8);
   $('out-debounce').textContent = `${draft.debounce ?? 8} ms`;
+  paintDebounceHint(draft.debounce ?? 8);
   $('in-motion').checked = Boolean(draft.motionSync);
   $('in-ripple').checked = Boolean(draft.rippleControl);
   $('in-angle').checked = Boolean(draft.angleSnapping);
@@ -2529,7 +2659,7 @@ async function factoryReset() {
       'DPI 档位与当前档',
       'RGB 灯效颜色',
       '按键防抖与运动同步',
-      '休眠策略',
+      '休眠字段（0x00AD，界面不提供修改）',
       '长距离模式与板载配置档',
       '接收器指示灯',
     ],
@@ -2598,10 +2728,41 @@ async function applyReportRate() {
   }
 }
 
+/**
+ * 8 ms is the factory value and the only one measured on this hardware; the
+ * slider's 0–32 range is the vendor driver's, not a verified contract. The
+ * flag makes that visible at the moment the user drags away from 8.
+ */
+function paintDebounceHint(value) {
+  const flag = $('debounce-untested');
+  if (!flag) return;
+  flag.classList.toggle('hidden', Number(value) === 8);
+}
+
 function renderSensorMode() {
   if (!state.snapshot) return;
   const draft = { ...state.snapshot, ...state.draft };
-  $('in-mode').value = String(draft.sensorMode ?? 0);
+  const select = $('in-mode');
+  const value = draft.sensorMode ?? 0;
+  // A value the capability table does not list (the device has been seen
+  // reporting 2) is shown but never offered as a choice: picking it would be
+  // guessing at firmware behaviour, and the backend refuses it anyway.
+  const known = [...select.options].some((o) => !o.disabled && o.value === String(value));
+  if (!known) {
+    if (!select.querySelector('option.unknown')) {
+      const opt = new Option(`${value} · 未定义（不提供写入）`, String(value));
+      opt.className = 'unknown';
+      opt.disabled = true;
+      select.append(opt);
+    }
+  }
+  select.value = String(value);
+  select.disabled = !state.online;
+  const flag = $('mode-untested');
+  if (flag) {
+    flag.classList.toggle('hidden', known);
+    flag.textContent = known ? '' : `设备当前值 ${value}，含义未知`;
+  }
 }
 
 // ── actions ─────────────────────────────────────────────────────────────
@@ -2811,6 +2972,12 @@ async function boot() {
     }
   });
   $('btn-restore-stages').addEventListener('click', restoreStages);
+  // Overview is where people land; these are the two things they came to do.
+  $('btn-goto-dpi').addEventListener('click', () => revealCard($('card-dpi')));
+  $('btn-goto-buttons').addEventListener('click', () => revealCard($('card-keys')));
+  for (const row of document.querySelectorAll('.kv-row')) {
+    row.addEventListener('click', () => revealCard($(row.dataset.jump)));
+  }
   $('btn-export').addEventListener('click', exportConfig);
   $('btn-import').addEventListener('click', importConfig);
   $('btn-rate-apply').addEventListener('click', applyReportRate);
@@ -2847,6 +3014,7 @@ async function boot() {
 
   $('in-debounce').addEventListener('input', () => {
     $('out-debounce').textContent = `${$('in-debounce').value} ms`;
+    paintDebounceHint(Number($('in-debounce').value));
   });
   $('in-debounce').addEventListener('change', () => {
     edit('debounce', Number($('in-debounce').value));

@@ -1156,7 +1156,7 @@ pub const MACRO_KIND_MOUSE: u8 = 4;
 
 /// One step of a macro, as the UI thinks of it: press these modifiers and this
 /// key, hold them for `delay_ms`, release.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct MacroStep {
     #[serde(default)]
@@ -1268,6 +1268,10 @@ pub struct MacroView {
     pub name: String,
     /// One line per step, e.g. `Ctrl+C 120 ms`.
     pub steps: Vec<String>,
+    /// The same steps in the shape the editor sends back. Without this the UI
+    /// could describe a stored macro but never re-open it for editing — the
+    /// only way to change one delay was to rewrite the macro from memory.
+    pub parsed: Vec<MacroStep>,
     pub events: usize,
     pub checksum_ok: bool,
 }
@@ -1302,8 +1306,12 @@ pub fn decode_macro(slot: u8, region: &[u8]) -> Option<MacroView> {
     // Group events into steps: a press opens one, the matching release closes
     // it. Anything left unpaired is shown on its own rather than dropped.
     let mut steps: Vec<String> = Vec::new();
+    // The same steps, structured, so the editor can re-open what is stored.
+    let mut parsed: Vec<MacroStep> = Vec::new();
     let mut pending_mods: Vec<&'static str> = Vec::new();
-    let mut open_key: Option<(String, u16)> = None;
+    let mut pending_mod_bits: u8 = 0;
+    // (label, delay at press, usage, is-keyboard)
+    let mut open_key: Option<(String, u16, u16, bool)> = None;
     for i in 0..count {
         let at = MACRO_EVENTS_OFFSET + i * MACRO_EVENT_SIZE;
         let kind = region[at];
@@ -1313,33 +1321,49 @@ pub fn decode_macro(slot: u8, region: &[u8]) -> Option<MacroView> {
         match kind & 0x3f {
             MACRO_KIND_MOD => {
                 if press {
-                    pending_mods = modifier_names((code & 0xff) as u8);
+                    pending_mod_bits = (code & 0xff) as u8;
+                    pending_mods = modifier_names(pending_mod_bits);
                 } else {
+                    pending_mod_bits = 0;
                     pending_mods.clear();
                 }
             }
             MACRO_KIND_KEY | MACRO_KIND_MOUSE => {
-                let label = if kind & 0x3f == MACRO_KIND_KEY {
+                let is_key = kind & 0x3f == MACRO_KIND_KEY;
+                let label = if is_key {
                     key_usage_name(code)
                 } else {
                     mouse_button_name((code & 0xff) as u8)
                 };
                 if press {
-                    open_key = Some((label, delay));
-                } else if let Some((name, _)) = open_key.take() {
+                    open_key = Some((label, delay, code, is_key));
+                } else if let Some((name, _, usage, keyboard)) = open_key.take() {
                     let mut parts: Vec<String> = pending_mods.iter().map(|s| s.to_string()).collect();
                     parts.push(name);
-                    steps.push(format!("{}  {} ms", parts.join("+"), delay.max(MACRO_MIN_DELAY_MS)));
+                    let held = delay.max(MACRO_MIN_DELAY_MS);
+                    steps.push(format!("{}  {} ms", parts.join("+"), held));
+                    parsed.push(MacroStep {
+                        modifiers: pending_mod_bits,
+                        usage,
+                        delay_ms: held,
+                        keyboard,
+                    });
                 }
             }
             _ => {}
         }
     }
-    if let Some((label, delay)) = open_key {
+    if let Some((label, delay, usage, keyboard)) = open_key {
         steps.push(format!("{label}  {delay} ms（没有松开事件）"));
+        parsed.push(MacroStep {
+            modifiers: pending_mod_bits,
+            usage,
+            delay_ms: delay.max(MACRO_MIN_DELAY_MS),
+            keyboard,
+        });
     }
 
-    Some(MacroView { slot, name, steps, events: count, checksum_ok })
+    Some(MacroView { slot, name, steps, parsed, events: count, checksum_ok })
 }
 
 fn modifier_names(bits: u8) -> Vec<&'static str> {
@@ -1861,7 +1885,9 @@ pub struct StatePatch {
     pub debounce: Option<u8>,
     /// 0x00AD, in 10-second units.
     pub sleep_timeout: Option<u8>,
-    /// 0x00B9, 0..2.
+    /// 0x00B9. Only 0 (基本) and 1 (竞技固件) are writable — 2 has been read
+    /// from devices but has no known meaning, so [`validate_patch`] refuses it
+    /// rather than guessing what the firmware would do with it.
     pub sensor_mode: Option<u8>,
     pub motion_sync: Option<bool>,
     pub ripple_control: Option<bool>,
@@ -1874,6 +1900,23 @@ pub struct StatePatch {
     pub dpi_light_brightness: Option<u8>,
     /// Effect speed, 1..5.
     pub dpi_light_speed: Option<u8>,
+}
+
+/// Refuse a patch that asks for something this app will not guess at.
+///
+/// Separate from [`encode`] on purpose: encode clamps out-of-range sliders
+/// because a wrong DPI value is easy to notice and undo, while a byte whose
+/// meaning is unknown is not a slider problem — writing it is a guess about
+/// firmware behaviour. The batch is stopped before anything is written.
+pub fn validate_patch(patch: &StatePatch) -> Result<(), String> {
+    if let Some(mode) = patch.sensor_mode {
+        if mode > 1 {
+            return Err(format!(
+                "性能模式 {mode} 含义未知，不提供写入（已知只有 0 基本 / 1 竞技固件）"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Patch a configuration block in place. Records keep valid checksums.
@@ -1962,6 +2005,9 @@ pub fn encode(blob: &mut [u8], patch: &StatePatch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ctrl's bit, named for what the macro round-trip test asserts on.
+    const MOD_BITS_CTRL_FOR_TEST: u8 = MOD_CTRL;
 
     /// The real 192-byte factory block, read from the device.
     const FACTORY: [u8; 192] = [
@@ -2399,5 +2445,42 @@ mod tests {
         assert_eq!(product.model, "未知设备");
         assert!(product.mcu_mouse.is_empty());
         assert!(product.mcu_dongle.is_empty());
+    }
+
+    /// An undefined byte must not reach the device. Clamping (the policy for
+    /// sliders) would silently turn "mode 2" into something the user never
+    /// asked for, so the patch is refused instead.
+    #[test]
+    fn an_unknown_sensor_mode_is_refused_before_any_write() {
+        assert!(validate_patch(&StatePatch::default()).is_ok());
+        assert!(validate_patch(&StatePatch { sensor_mode: Some(0), ..Default::default() }).is_ok());
+        assert!(validate_patch(&StatePatch { sensor_mode: Some(1), ..Default::default() }).is_ok());
+        let err = validate_patch(&StatePatch { sensor_mode: Some(2), ..Default::default() })
+            .unwrap_err();
+        assert!(err.contains('2'), "错误里要写明被拒绝的值：{err}");
+        assert!(err.contains("含义未知"), "错误要说清为什么拒绝：{err}");
+    }
+
+    /// The editor re-opens stored macros from `parsed`, so the decoded steps
+    /// have to survive a round trip: modifiers, usage, which device the code
+    /// belongs to, and the hold time.
+    #[test]
+    fn a_decoded_macro_can_be_re_opened_in_the_editor() {
+        let steps = vec![
+            MacroStep { modifiers: MOD_BITS_CTRL_FOR_TEST, usage: 0x06, delay_ms: 120, keyboard: true },
+            MacroStep { modifiers: 0, usage: 0x02, delay_ms: 250, keyboard: false },
+        ];
+        let region = encode_macro("两步", &steps).unwrap();
+        let view = decode_macro(3, &region).unwrap();
+        assert!(view.checksum_ok);
+        assert_eq!(view.parsed.len(), 2, "步骤数应与写入一致");
+        assert_eq!(view.parsed[0].modifiers, MOD_BITS_CTRL_FOR_TEST);
+        assert_eq!(view.parsed[0].usage, 0x06);
+        assert!(view.parsed[0].keyboard, "第一步是键盘键");
+        assert_eq!(view.parsed[0].delay_ms, 120);
+        assert_eq!(view.parsed[1].usage, 0x02);
+        assert!(!view.parsed[1].keyboard, "第二步是鼠标左键");
+        assert_eq!(view.parsed[1].delay_ms, 250);
+        assert_eq!(view.parsed.len(), view.steps.len(), "结构化步骤与文字行一一对应");
     }
 }

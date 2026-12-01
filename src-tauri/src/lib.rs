@@ -1450,6 +1450,8 @@ fn commit(link: &Link, next: &[u8], before: &[u8]) -> Result<(usize, Vec<u8>), S
 
 #[tauri::command(async)]
 fn apply(patch: StatePatch) -> Result<Applied, String> {
+    // Stops before anything is written — see protocol::validate_patch.
+    protocol::validate_patch(&patch)?;
     with_link(|link| {
         require_awake(link, 6)?;
         let before = read_block_retrying(link)?;
@@ -1471,9 +1473,18 @@ fn apply(patch: StatePatch) -> Result<Applied, String> {
             .filter(|a| after[*a..*a + 4] != next[*a..*a + 4])
             .collect();
         if !stuck.is_empty() {
+            let addr = stuck[0];
+            // The debounce value is the one field whose acceptable range is
+            // undocumented: only the factory 8 ms was ever measured on this
+            // unit. An address-specific hint turns "readback mismatch" into
+            // something the user can act on.
+            if addr == protocol::DEBOUNCE_ADDR || addr == protocol::ADVANCED_DEBOUNCE_ADDR {
+                return Err(format!(
+                    "设备确认了 {frames} 帧，但防抖没有生效（0x{addr:04x} 仍是旧值）：                     固件可能不接受这个毫秒数。出厂实测值是 8 ms，建议先改回 8 再试其他档位。"
+                ));
+            }
             return Err(format!(
-                "设备确认了 {frames} 帧，但配置没有变化（首个未生效的地址 0x{:04x}）",
-                stuck[0]
+                "设备确认了 {frames} 帧，但配置没有变化（首个未生效的地址 0x{addr:04x}）"
             ));
         }
 
@@ -2065,10 +2076,13 @@ fn capabilities() -> serde_json::Value {
         // No sleep timeout here on purpose: the vendor app exposes none, and the
         // 0x00AD write never survived a re-read on this firmware (see README).
         // Re-adding it means re-adding the UI and re-testing the write.
+        // 0 and 1 are the only values with a known meaning. 2 has been read
+        // from devices but nothing says what it does, and this app's rule is
+        // that an unexplained byte does not become a dropdown choice — the UI
+        // shows a read-only line when the device reports it instead.
         "sensorModes": [
             { "value": 0, "label": "基本" },
             { "value": 1, "label": "竞技固件" },
-            { "value": 2, "label": "其他（2）" },
         ],
         // One authoritative list of what a button may be bound to, so the UI
         // never offers a binding the firmware lacks.

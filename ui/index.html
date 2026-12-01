@@ -177,6 +177,8 @@
         <div class="card">
           <h3>快速操作</h3>
           <div class="row wrap">
+            <button class="btn" id="btn-goto-dpi">调 DPI</button>
+            <button class="btn" id="btn-goto-buttons">改按键</button>
             <button class="btn" id="btn-restore-stages">恢复出厂 DPI 档位</button>
           </div>
           <p class="note" id="quick-note">
@@ -187,10 +189,11 @@
         <div class="card">
           <h3>当前设定</h3>
           <ul class="kv" id="overview-kv">
-            <li><span>防抖</span><b id="kv-debounce">—</b></li>
-            <li><span>运动同步</span><b id="kv-motion">—</b></li>
-            <li><span>波纹控制</span><b id="kv-ripple">—</b></li>
+            <li><button class="kv-row" type="button" data-jump="card-sensor"><span>防抖</span><b id="kv-debounce">—</b></button></li>
+            <li><button class="kv-row" type="button" data-jump="card-sensor"><span>运动同步</span><b id="kv-motion">—</b></button></li>
+            <li><button class="kv-row" type="button" data-jump="card-sensor"><span>波纹控制</span><b id="kv-ripple">—</b></button></li>
           </ul>
+          <p class="note">点任意一行跳到性能页对应控件去改。</p>
         </div>
       </div>
     </section>
@@ -248,13 +251,16 @@
           <label for="in-mode">性能模式</label>
           <div class="field-control">
             <select id="in-mode"></select>
+            <span class="hint-flag hidden" id="mode-untested"></span>
           </div>
         </div>
         <div class="field">
           <label for="in-debounce">按键防抖</label>
           <div class="field-control">
-            <input id="in-debounce" type="range" min="0" max="32" step="1" value="8" />
+            <input id="in-debounce" type="range" min="0" max="32" step="1" value="8"
+                   title="0–32 来自厂商驱动的滑杆范围；出厂实测值是 8 ms，其他档位写入后以回读为准" />
             <output id="out-debounce">8 ms</output>
+            <span class="hint-flag hidden" id="debounce-untested">未验证</span>
           </div>
         </div>
         <div class="field">
@@ -290,8 +296,8 @@
         <details class="why">
           <summary>设计依据：寄存器地址、防抖双字节与 LOD 取值</summary>
           <p class="note">
-            <code>0x00B9</code>，与 <code>0x00BA</code> 构成「值 + 校验」对。0 是本机出厂值；1 对应厂商的竞技固件；
-            2 的含义没有资料，列出来只是为了让读到的值能如实显示。
+            <code>0x00B9</code>，与 <code>0x00BA</code> 构成「值 + 校验」对。0 是本机出厂值；1 对应厂商的竞技固件。
+            设备还可能读到 2 —— 它的含义没有资料，所以只如实显示、不提供写入，写入请求会被拒绝而不是猜一个含义。
           </p>
           <p class="note">
             配置块里有<b>两个</b>防抖字节：<code>0x0084</code> 是厂商驱动编辑的那条 4 字节记录，
@@ -480,7 +486,8 @@
         </div>
         <p class="note" id="reset-note">
           这是命令 <code>0x09</code>（ClearSetting），会把设备闪存里的全部用户配置清零：
-          DPI 档位、RGB 颜色、按键防抖、休眠设置、长距离模式、接收器灯效，全部回到出厂值。
+          DPI 档位、RGB 颜色、按键防抖、休眠字段（<code>0x00AD</code>，界面不提供修改）、
+          长距离模式、接收器灯效，全部回到出厂值。
         </p>
         <p class="note">
           协议里没有任何撤销指令 —— 执行前请先在诊断页用「导出配置块」备份一份 192 字节原文。

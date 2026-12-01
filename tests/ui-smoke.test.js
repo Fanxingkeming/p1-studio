@@ -55,12 +55,27 @@ const snapshot = {
   dpiLight: { mode: 1, brightness: 5, speed: 3 },
   shortcuts: [],
   buttons: [
-    { index: 0, name: '左键', action: '左键' },
-    { index: 1, name: '右键', action: '右键' },
-    { index: 2, name: '中键', action: '中键' },
-    { index: 3, name: '后退键', action: '后退' },
-    { index: 4, name: '前进键', action: '前进' },
-    { index: 5, name: 'DPI 键', action: 'DPI 循环' },
+    { index: 0, name: '左键', action: '左键', cls: 1, param: 0x0100, valid: true },
+    { index: 1, name: '右键', action: '右键', cls: 1, param: 0x0200, valid: true },
+    { index: 2, name: '中键', action: '中键', cls: 1, param: 0x0400, valid: true },
+    { index: 3, name: '后退键', action: '后退', cls: 1, param: 0x0800, valid: true },
+    { index: 4, name: '前进键', action: '前进', cls: 1, param: 0x1000, valid: true },
+    // A button already carrying a macro, as `attach_macros` labels it.
+    // param_hi = slot 5, param_lo = 0xfe (按住期间循环).
+    { index: 5, name: 'DPI 键', action: '宏 · 测试 （2 步）', cls: 6, param: (5 << 8) | 0xfe, valid: true },
+  ],
+  macros: [
+    {
+      slot: 5,
+      name: '测试',
+      steps: ['Ctrl+C  120 ms', '左键  250 ms'],
+      parsed: [
+        { modifiers: 1, usage: 0x06, delayMs: 120, keyboard: true },
+        { modifiers: 0, usage: 1, delayMs: 250, keyboard: false },
+      ],
+      events: 6,
+      checksumOk: true,
+    },
   ],
 };
 
@@ -77,16 +92,40 @@ window.confirm = () => true;
 window.HTMLElement.prototype.scrollIntoView = function () {};
 
 let lastApplyPatch = null;
+// The tests can move this to make the device report a byte the app cannot name.
+let stubSensorMode = 0;
 window.__TAURI__ = {
   core: {
     invoke: async (cmd, args) => {
       if (cmd === 'device_info') return { ...deviceInfo };
-      if (cmd === 'read_all') return JSON.parse(JSON.stringify(snapshot));
+      if (cmd === 'read_all') {
+        const snap = JSON.parse(JSON.stringify(snapshot));
+        snap.sensorMode = stubSensorMode;
+        return snap;
+      }
       if (cmd === 'status') {
         return { online: true, battery: { level: 85 }, dpi: 1200, dpiIndex: 3, rateByte: 32 };
       }
       if (cmd === 'load_settings') return { theme: 'dark' };
-      if (cmd === 'capabilities') return {};
+      if (cmd === 'capabilities') {
+        return {
+          buttons: {
+            actions: ['左键', '右键', '中键', '后退', '前进', 'DPI 循环'],
+            unverified: ['火力键（未验证）'],
+            modifiers: [{ label: 'Ctrl', bit: 1 }],
+            keys: [
+              { label: 'A', usage: 0x04 },
+              { label: 'C', usage: 0x06 },
+              { label: 'F24', usage: 0x73 },
+            ],
+            consumer: [],
+          },
+          macro: { maxEvents: 70, minDelay: 3, maxDelay: 5000, nameChars: 15 },
+        };
+      }
+      if (cmd === 'read_macro') {
+        return JSON.parse(JSON.stringify(snapshot.macros.find((m) => m.slot === args.slot) ?? null));
+      }
       if (cmd === 'app_version') return '9.9.9';
       if (cmd === 'open_releases_page') return null;
       if (cmd === 'apply') {
@@ -243,6 +282,128 @@ const BARS = [
     document.getElementById('history-list').children.length === writesBefore,
     String(document.getElementById('history-list').children.length),
   );
+
+  console.log('ui-smoke: 宏回读与预填');
+  // Row 5 carries a stored macro (see the stub snapshot). Opening the editor
+  // must show what the device holds, not a blank slate.
+  // renderButtons() rebuilds the table on every choice, so re-query each time.
+  const rowAt = (i) => document.querySelectorAll('#key-table .key-row')[i];
+  let sel5 = rowAt(5).querySelector('select');
+  sel5.value = '__macro__';
+  sel5.dispatchEvent(new window.Event('change'));
+  await settle();
+  const editor5 = rowAt(5).querySelector('.macro-editor');
+  check('宏编辑器已打开', !!editor5);
+  check('名称预填', editor5.querySelector('.macro-head input').value === '测试',
+    editor5.querySelector('.macro-head input').value);
+  check('循环次数来自按键记录', editor5.querySelector('.macro-head select').value === '254',
+    editor5.querySelector('.macro-head select').value);
+  const delays = [...editor5.querySelectorAll('.macro-step input[type="number"]')].map((i) => i.value);
+  check('两步延时预填 120 / 250', delays.join(',') === '120,250', delays.join(','));
+  const status5 = editor5.querySelector('.macro-status');
+  check('状态行写着设备现有步数', status5.textContent.includes('设备现有 2 步'), status5.textContent);
+  check('状态行写着合计毫秒', status5.textContent.includes('合计 370 ms'), status5.textContent);
+  check('未改动时与草稿一致', status5.textContent.includes('与草稿一致'), status5.textContent);
+
+  const firstDelay = editor5.querySelector('.macro-step input[type="number"]');
+  firstDelay.value = '300';
+  firstDelay.dispatchEvent(new window.Event('input'));
+  check('改动后标记已修改', editor5.querySelector('.macro-status').textContent.includes('已修改'),
+    editor5.querySelector('.macro-status').textContent);
+
+  const reload = [...editor5.querySelectorAll('.macro-actions button')]
+    .find((b) => b.textContent.includes('从设备读取'));
+  check('从设备读取按钮存在', !!reload);
+  reload.click();
+  await settle();
+  const editor5b = rowAt(5).querySelector('.macro-editor');
+  const delays2 = [...editor5b.querySelectorAll('.macro-step input[type="number"]')].map((i) => i.value);
+  check('读回后延时复原', delays2.join(',') === '120,250', delays2.join(','));
+  check('读回后回到与草稿一致', editor5b.querySelector('.macro-status').textContent.includes('与草稿一致'),
+    editor5b.querySelector('.macro-status').textContent);
+
+  console.log('ui-smoke: 新建宏的状态行');
+  let sel0 = rowAt(0).querySelector('select');
+  sel0.value = '__macro__';
+  sel0.dispatchEvent(new window.Event('change'));
+  await settle();
+  const status0 = rowAt(0).querySelector('.macro-editor .macro-status');
+  check('无绑定时提示新建', status0 && status0.textContent.includes('没有绑定宏'), status0 && status0.textContent);
+
+  console.log('ui-smoke: 未定义值不提供写入');
+  // The capability table only names 0/1. A device reporting 2 must show up as
+  // a read-only fact, never as a choice in the dropdown.
+  const modeOptions = [...document.getElementById('in-mode').options]
+    .filter((o) => !o.disabled)
+    .map((o) => o.value);
+  check('模式下拉只有 0/1', modeOptions.join(',') === '0,1', modeOptions.join(','));
+  stubSensorMode = 2;
+  await window.loadConfig();
+  const modeSelect = document.getElementById('in-mode');
+  check('未知值仍如实显示', modeSelect.value === '2', modeSelect.value);
+  const unknownOpt = modeSelect.querySelector('option.unknown');
+  check('未知值选项被禁用', unknownOpt && unknownOpt.disabled);
+  check('未知值有旁注', text('mode-untested').includes('2'), text('mode-untested'));
+  check('未知值旁注可见', !document.getElementById('mode-untested').classList.contains('hidden'));
+  stubSensorMode = 0;
+  await window.loadConfig();
+  check('回到已知值后旁注消失', document.getElementById('mode-untested').classList.contains('hidden'));
+
+  console.log('ui-smoke: 防抖未验证提示');
+  check('出厂值 8 不提示', document.getElementById('debounce-untested').classList.contains('hidden'));
+  // Through the real slider: edit() only touches the draft, and the hint is
+  // painted by the control's own input handler and by renderAll.
+  const deb = document.getElementById('in-debounce');
+  deb.value = '20';
+  deb.dispatchEvent(new window.Event('input'));
+  deb.dispatchEvent(new window.Event('change'));
+  check('拖离 8 ms 显示未验证', !document.getElementById('debounce-untested').classList.contains('hidden'));
+  check('提示文字为未验证', text('debounce-untested') === '未验证', text('debounce-untested'));
+  window.revertScope('sensor');
+  check('撤销后提示消失', document.getElementById('debounce-untested').classList.contains('hidden'));
+
+  console.log('ui-smoke: 未验证动作带风险提示');
+  const unverifiedOpt = [...document.querySelectorAll('#key-table select optgroup')]
+    .find((og) => og.label.includes('未在本机验证'));
+  check('分组名写明可能无反应', unverifiedOpt && unverifiedOpt.label.includes('可能无反应'),
+    unverifiedOpt && unverifiedOpt.label);
+  const rowU = rowAt(0).querySelector('select');
+  rowU.value = '火力键（未验证）';
+  rowU.dispatchEvent(new window.Event('change'));
+  await settle();
+  const tag = rowAt(0).querySelector('.warn-tag');
+  check('选中后行内出现警示标签', !!tag && tag.textContent.includes('可能无反应'), tag && tag.textContent);
+  document.getElementById('pending-keys').click();
+  const keyDiff = document.getElementById('diff-keys');
+  check('差异列表也带警示', keyDiff.textContent.includes('未在本机验证'), keyDiff.textContent.trim());
+  document.getElementById('btn-keys-revert').click();
+
+  console.log('ui-smoke: 概览入口');
+  const gotoDpi = document.getElementById('btn-goto-dpi');
+  check('调 DPI 按钮存在', !!gotoDpi);
+  gotoDpi.click();
+  check('点击后切到 DPI 页', document.getElementById('page-dpi').classList.contains('active'));
+  const kvRow = document.querySelector('.kv-row');
+  check('设定行可点', !!kvRow && kvRow.dataset.jump === 'card-sensor');
+  kvRow.click();
+  check('点设定行切到性能页', document.getElementById('page-performance').classList.contains('active'));
+
+  console.log('ui-smoke: 档位颜色不再是整列');
+  const dpiRows = document.querySelectorAll('#dpi-list .dpi-row');
+  check('有档位行', dpiRows.length > 0, String(dpiRows.length));
+  check('行内没有颜色列', !dpiRows[0].querySelector('.dpi-color'));
+  const dot = dpiRows[0].querySelector('.swatch-dot');
+  check('颜色降级为圆点', !!dot);
+  check('圆点悬停写明只读', dot && dot.title.includes('只读'), dot && dot.title);
+
+  console.log('ui-smoke: 恢复出厂文案不再暗示有休眠开关');
+  document.getElementById('btn-factory-reset').click();
+  await settle();
+  const askBody = document.querySelector('#ask .ask-text').textContent;
+  check('清空列表不含休眠策略', !askBody.includes('休眠策略'), askBody.trim());
+  check('清空列表写明 0x00AD', askBody.includes('0x00AD'), askBody.trim());
+  document.getElementById('ask-cancel').click();
+  await settle();
 
   console.log(`ui-smoke: ${failures === 0 ? '通过' : `${failures} 项失败`}`);
   process.exit(failures === 0 ? 0 : 1);

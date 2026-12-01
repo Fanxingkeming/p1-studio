@@ -887,6 +887,10 @@ details.why .note:first-of-type { margin-top: 4px; }
 }
 .macro-actions { display: flex; align-items: center; gap: 12px; }
 .macro-actions .note.over { color: var(--danger, #d9534f); }
+/* "设备现有 3 步 · 与草稿一致 / 已修改" — the one line that says what a save
+   would overwrite, so it sits directly under the name/repeat row. */
+.macro-status { display: block; margin: 8px 0 2px; }
+.macro-status.dirty { color: var(--accent); }
 .btn.tiny { padding: 3px 9px; font-size: 12px; border-radius: .4rem; }
 
 .key-row.key-custom .key-name::after {
@@ -902,7 +906,7 @@ details.why .note:first-of-type { margin-top: 4px; }
 
 .dpi-row {
   display: grid;
-  grid-template-columns: 40px 136px minmax(110px, 1fr) 132px 96px;
+  grid-template-columns: 64px 136px minmax(110px, 1fr) 96px;
   gap: 12px;
   align-items: center;
   padding: 10px 12px;
@@ -1123,3 +1127,67 @@ details.why .note:first-of-type { margin-top: 4px; }
   input[type="range"] { height: 32px; }
   .card-actions .btn { min-height: 42px; }
 }
+
+/* Small amber pill beside a control: "this value was never measured" / "the
+   device reports a byte this app cannot name". Never a button — it only
+   describes state, so it must not look clickable. */
+.hint-flag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-chip-line, #b8860b);
+  background: var(--accent-row, rgba(200, 150, 0, .12));
+  color: var(--accent, #b8860b);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* ── risk tag on unverified key actions ─────────────────── */
+
+/* Sits beside the dropdown the moment the choice is made — the group header
+   three scrolls away is not a warning, it is fine print. */
+.warn-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-chip-line, #b8860b);
+  background: var(--accent-row, rgba(200, 150, 0, .12));
+  color: var(--accent, #b8860b);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ── stage colour dot (was a full read-only column) ──────── */
+
+.swatch-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-left: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--input-line);
+  vertical-align: middle;
+}
+
+/* ── overview: rows that go somewhere ─────────────────────── */
+
+.kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: .5rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kv-row:hover { background: var(--row-bg); }
+.kv-row span { color: var(--text-dim); }
+.kv-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.kv li { border-bottom: 1px solid var(--hairline-soft); padding: 0; }
+.kv li:last-child { border-bottom: 0; }
