@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Run the local checks that CI runs, with the MinGW toolchain on PATH.
 #
-# The project lives under a path containing Chinese characters; GNU ld can
-# fail with "Invalid argument" when its output path is Unicode. Use an ASCII
-# cache directory for Cargo's target by default, while still honouring an
-# explicit CARGO_TARGET_DIR.
+# Cargo's target directory lives beside the project root
+# (D:\Workbuddy\玄熊猫P1管理器-2026-11-01\p1studio-target) — user setting,
+# 2026-12-02. The old drive-root ASCII cache was a workaround for a GNU ld
+# Unicode bug that this toolchain no longer shows (release builds have been
+# linking fine inside the repo). Honour an explicit CARGO_TARGET_DIR.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,16 +15,9 @@ done
 export PATH
 
 if [ -z "${CARGO_TARGET_DIR:-}" ]; then
-  # tauri-winres' windres invocation does not quote paths containing spaces,
-  # and the default profile path ("Keming Zhao") contains one. Prefer a
-  # writable no-space drive root on Windows, then fall back to /tmp.
-  for base in /d /c; do
-    if [ -d "$base" ] && [ -w "$base" ]; then
-      CARGO_TARGET_DIR="${base}:/p1studio-target"
-      break
-    fi
-  done
-  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/p1studio-target}"
+  # Repo is <project>/01-源码/p1studio; the cache sits at <project>/p1studio-target.
+  proj="$(cd "$ROOT/../.." && pwd)"
+  CARGO_TARGET_DIR="${proj}/p1studio-target"
 fi
 export CARGO_TARGET_DIR
 
