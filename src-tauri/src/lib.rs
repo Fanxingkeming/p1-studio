@@ -197,7 +197,7 @@ pub struct DeviceInfo {
     pub firmware_mouse: Option<String>,
     /// Receiver/dongle firmware version.
     pub firmware_dongle: Option<String>,
-    /// The mouse MCU the vendor config names for this model, e.g. "CX52850P".
+    /// The mouse MCU the vendor config names for this model, e.g. "NRF52840".
     /// Firmware images are matched against it, so the UI shows it.
     pub mcu_mouse: &'static str,
     /// The receiver MCU, e.g. "CX52650N".
@@ -3180,8 +3180,12 @@ mod firmware_header_tests {
     #[test]
     fn a_second_image_with_a_foreign_chip_blocks_the_package() {
         // Image 1 must match the product, or the package is already rejected
-        // before the second image is looked at.
-        let mouse_chip = protocol::PRODUCTS[0].mcu_mouse;
+        // before the second image is looked at. Pin the P1 Ultra 4K id: the
+        // parser reads this global, and an unset value falls back to the
+        // non-Ultra CX chip.
+        LAST_PID.store(0xf5ac, Ordering::Relaxed);
+        let product = protocol::product_for(0xf5ac);
+        let mouse_chip = product.mcu_mouse;
         let mut first = build_header(720, 210, 0x3000);
         first[23 + 64..23 + 64 + mouse_chip.len()].copy_from_slice(mouse_chip.as_bytes());
         let mut second = build_header(720, 211, 0);

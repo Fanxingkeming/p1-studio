@@ -122,10 +122,14 @@ pub struct Product {
     pub mcu_dongle: &'static str,
 }
 
-/// The MCU every P1 variant is built on. Same for all of them: Config.ini
-/// names `MM=CX52850P` (mouse) and `DM=CX52650N` (receiver) for both device
-/// entries, and `D4M=CH32V305` for the 4K receiver.
-const MCU_MOUSE: &str = "CX52850P";
+/// The P1 Ultra uses Nordic nRF52840 as its mouse MCU. The official product
+/// page's parameter table says `主控 Nordic52840`, and the second `[Device]`
+/// entry in the official driver's `Config.ini` has `MM=TlJGNTI4NDA=` (base64
+/// for `NRF52840`). The first entry has `MM=Q1g1Mjg1MFA=` (`CX52850P`) and
+/// belongs to the non-Ultra P1 family.
+const MCU_MOUSE_NRF: &str = "NRF52840";
+/// P1 / P1 Pro Max mouse MCU, from the first device entry in `Config.ini`.
+const MCU_MOUSE_CX: &str = "CX52850P";
 const MCU_DONGLE_1K: &str = "CX52650N";
 const MCU_DONGLE_4K: &str = "CH32V305";
 
@@ -147,7 +151,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G · 4K 接收器",
         receiver: true,
         max_rate_hz: 4000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_4K,
     },
     Product {
@@ -158,7 +162,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "USB 有线",
         receiver: false,
         max_rate_hz: 4000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_4K,
     },
     Product {
@@ -170,7 +174,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 4000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_4K,
     },
     Product {
@@ -181,7 +185,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 4000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_NRF,
         mcu_dongle: MCU_DONGLE_4K,
     },
     Product {
@@ -194,7 +198,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_CX,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -205,7 +209,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_CX,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -216,7 +220,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "USB 有线",
         receiver: false,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_CX,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -227,7 +231,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "2.4G",
         receiver: true,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_CX,
         mcu_dongle: MCU_DONGLE_1K,
     },
     Product {
@@ -238,7 +242,7 @@ pub const PRODUCTS: &[Product] = &[
         mode: "USB 有线",
         receiver: false,
         max_rate_hz: 1000,
-        mcu_mouse: MCU_MOUSE,
+        mcu_mouse: MCU_MOUSE_CX,
         mcu_dongle: MCU_DONGLE_1K,
     },
 ];
@@ -253,7 +257,7 @@ pub const UNKNOWN_PRODUCT: Product = Product {
     mode: "未知模式",
     receiver: false,
     max_rate_hz: 1000,
-    mcu_mouse: MCU_MOUSE,
+    mcu_mouse: MCU_MOUSE_CX,
     mcu_dongle: MCU_DONGLE_1K,
 };
 
@@ -2360,5 +2364,22 @@ mod tests {
         let mut block = hex_block(UNIT_BLOCK_HEX);
         write_pair(&mut block, ACTIVE_STAGE_ADDR as usize, 9);
         assert!(block_is_sane(&block).is_err());
+    }
+
+    #[test]
+    fn p1_ultra_uses_nordic_while_the_plain_p1_uses_cx() {
+        // Official P1 Ultra parameter table: 主控 Nordic52840. The first
+        // [Device] entry in Config.ini (CX52850P) belongs to the non-Ultra P1.
+        for pid in [0xf5ac, 0xf5ab, 0x0021, 0xf533] {
+            let product = product_for(pid);
+            assert_eq!(product.model, "P1 Ultra 4K");
+            assert_eq!(product.mcu_mouse, "NRF52840", "pid 0x{pid:04x}");
+            assert_eq!(product.mcu_dongle, "CH32V305", "pid 0x{pid:04x}");
+        }
+        for pid in [0xf5a2, 0xf5a3, 0xf5a4, 0xf5a9, 0xf521] {
+            let product = product_for(pid);
+            assert_eq!(product.mcu_mouse, "CX52850P", "pid 0x{pid:04x}");
+            assert_eq!(product.mcu_dongle, "CX52650N", "pid 0x{pid:04x}");
+        }
     }
 }

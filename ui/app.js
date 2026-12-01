@@ -1403,7 +1403,7 @@ async function firmwareBytes(file) {
  *
  * The whole point of this page is the compatibility verdict. The flashing
  * protocol is driven by commands stored inside the image, so a mismatch is not
- * a polite error from the device — writing a CX52650N image to a CX52850P
+ * a polite error from the device — writing an image for another MCU or product
  * leaves you with an unresponsive mouse.
  */
 async function inspectFirmware(file) {
