@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Release build
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Frontend syntax
+        run: node --check ui/app.js
+
+      - name: Frontend diagnostic test
+        run: node tests/poke-verdict.test.js

@@ -13,10 +13,10 @@ mod env;
 mod hid;
 mod protocol;
 
-use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -59,6 +59,29 @@ const RGB_READ_RETRY_GAP: Duration = Duration::from_millis(150);
 /// use it to answer from cache instead of queueing.
 const BUSY: &str = "__device_busy__";
 
+/// A firmware helper owns the receiver for the whole probe/flash run, so every
+/// other device command must stay out of the way. Unlike `BUSY`, this is a real
+/// refusal: retrying while the 32-bit vendor DLL is mid-flash is not harmless.
+const FLASH_BUSY: &str = "设备正在刷写固件，请等待当前任务完成。";
+static FLASHING: AtomicBool = AtomicBool::new(false);
+
+struct FlashGuard;
+
+impl FlashGuard {
+    fn acquire() -> Result<Self, String> {
+        FLASHING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "已有固件任务正在运行，请等待当前任务结束。".to_string())
+    }
+}
+
+impl Drop for FlashGuard {
+    fn drop(&mut self) {
+        FLASHING.store(false, Ordering::Release);
+    }
+}
+
 fn with_link<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
     with_link_inner(f, true)
 }
@@ -69,6 +92,9 @@ fn with_link<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
 /// (3–5 s for `apply`), which queued one thread per tick. A poll has nothing
 /// useful to do with a busy device, so it gets `BUSY` immediately.
 fn with_link_try<T>(f: impl Fn(&Link) -> Result<T, String>) -> Result<T, String> {
+    if FLASHING.load(Ordering::Acquire) {
+        return Err(BUSY.to_string());
+    }
     let mut guard = match LINK.try_lock() {
         Ok(g) => g,
         Err(_) => return Err(BUSY.to_string()),
@@ -99,6 +125,9 @@ fn with_link_inner<T>(
     f: impl Fn(&Link) -> Result<T, String>,
     reconnect_on_error: bool,
 ) -> Result<T, String> {
+    if FLASHING.load(Ordering::Acquire) {
+        return Err(FLASH_BUSY.to_string());
+    }
     let mut guard = LINK
         .lock()
         .map_err(|_| "internal error: the device lock was poisoned".to_string())?;
@@ -414,6 +443,7 @@ pub struct FwImageDescriptor {
     pub cid: u8,
     pub mid: u8,
     pub ic_name: String,
+    pub header_length: u32,
     pub firmware_length: usize,
     /// Offset of this header inside the file.
     pub offset: usize,
@@ -489,6 +519,25 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
     let head_crc = u32_at(0);
     let header_length = u32_at(4);
     let fw_length = u32_at(8) as usize;
+    // The two length fields are a declaration, not proof. A truncated download
+    // can keep a valid header CRC and still be missing most of the body, so
+    // compare the declaration against the full file size the caller reported.
+    // `bytes` may deliberately be only the first 4 MiB for the preview, which
+    // is why this uses `size`; `verify_image` repeats the check against the
+    // actual buffer before the vendor flasher is allowed to see it.
+    let declared_end = (header_length as u64).checked_add(fw_length as u64);
+    let length_problem = if fw_length == 0 {
+        Some("固件体长度为 0".to_string())
+    } else {
+        match declared_end {
+            None => Some("头部声明的长度溢出".to_string()),
+            Some(end) if size > 0 && end > size => Some(format!(
+                "头部声明 {end} 字节，但文件只有 {size} 字节，固件体被截断"
+            )),
+            _ => None,
+        }
+    };
+    let length_ok = length_problem.is_none();
     let version = u32_at(16);
     let device_type = bytes[20];
     let cid = bytes[21];
@@ -578,6 +627,14 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
                 ),
             },
         )
+    } else if !length_ok {
+        (
+            false,
+            format!(
+                "不适用：{}。文件可能被截断或改坏，官方升级引擎同样会拒绝。",
+                length_problem.unwrap_or_default()
+            ),
+        )
     } else if !ic_ok {
         (
             false,
@@ -624,6 +681,7 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
             _ => break,
         };
         let d_type = h[20];
+        let d_head_len = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
         let d_len = u32::from_le_bytes([h[8], h[9], h[10], h[11]]) as usize;
         images.push(FwImageDescriptor {
             index,
@@ -636,6 +694,7 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
             cid: h[21],
             mid: h[22],
             ic_name: header_str(h, 23 + 64..23 + 128),
+            header_length: d_head_len,
             firmware_length: d_len,
             offset,
         });
@@ -693,8 +752,22 @@ fn parse_image(name: String, size: u64, bytes: &[u8]) -> Result<FirmwareImage, S
 /// shorter cannot be a firmware image.
 const MIN_HEADER: usize = 23 + 11 * 64;
 
+/// A cap for anything the WebView can hand to the firmware path. The vendor
+/// containers measured here are tens of KiB; 8 MiB leaves room for a Main +
+/// Slave pair while keeping a wrong pick from turning into an IPC/memory spike.
+const MAX_FIRMWARE_BYTES: usize = 8 * 1024 * 1024;
+const FW_PROBE_TIMEOUT_MS: u32 = 30_000;
+const FW_FLASH_TIMEOUT_MS: u32 = 120_000;
+
 #[tauri::command(async)]
 fn parse_firmware(name: String, size: u64, header: Vec<u8>) -> Result<FirmwareImage, String> {
+    if header.len() > MAX_FIRMWARE_BYTES || size > MAX_FIRMWARE_BYTES as u64 {
+        return Err(format!(
+            "固件文件超过 {} MiB 上限（收到 {} 字节）。",
+            MAX_FIRMWARE_BYTES / (1024 * 1024),
+            size.max(header.len() as u64)
+        ));
+    }
     parse_image(name, size, &header)
 }
 
@@ -718,20 +791,37 @@ const CRT_UCRTBASED: &[u8] = include_bytes!("../resources/ucrtbased.dll");
 const CRT_MSVCP140: &[u8] = include_bytes!("../resources/msvcp140.dll");
 const CRT_VCRUNTIME140: &[u8] = include_bytes!("../resources/vcruntime140.dll");
 
-/// Write the helper payload if it is not already staged with the right size.
+/// Write the helper payload unless the staged copy is byte-for-byte identical.
+///
+/// A length check was not enough: an interrupted write, a stale build, or a
+/// replaced file of the same size would all be loaded by the 32-bit helper.
+/// Comparing the whole file costs a few milliseconds and catches every one.
 fn stage_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let path = dir.join(name);
-    let stale = std::fs::metadata(&path)
-        .map(|m| m.len() as usize != bytes.len())
-        .unwrap_or(true);
-    if stale {
-        std::fs::write(&path, bytes).map_err(|e| format!("无法释放 {name}：{e}"))?;
+    let current = std::fs::read(&path).ok();
+    if current.as_deref() == Some(bytes) {
+        return Ok(());
     }
-    Ok(())
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let staged = (|| -> Result<(), String> {
+        std::fs::write(&tmp, bytes).map_err(|e| format!("无法暂存 {name}：{e}"))?;
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| format!("无法替换 {name}：{e}"))?;
+        }
+        std::fs::rename(&tmp, &path).map_err(|e| format!("无法启用 {name}：{e}"))?;
+        Ok(())
+    })();
+    if staged.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    staged
 }
 
 fn stage_upgrade_env() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join("metaphyuni-hub-fw");
+    // Per-process directory: two app instances (or a stale directory from an
+    // earlier crash) cannot share the same DLLs, and a predictable shared path
+    // is one fewer place for a same-user pre-placement to matter.
+    let dir = std::env::temp_dir().join(format!("metaphyuni-hub-fw-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法准备升级工作目录：{e}"))?;
     stage_file(&dir, "upgrade-helper.exe", HELPER_BIN)?;
     stage_file(&dir, "HIDUsb.dll", VENDOR_DLL)?;
@@ -766,6 +856,7 @@ fn run_helper(
 ) -> Result<i32, String> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
 
     let mut cmd = Command::new(dir.join("upgrade-helper.exe"));
     cmd.arg(mode).arg(bin_path);
@@ -778,20 +869,68 @@ fn run_helper(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法启动升级辅助进程：{e}"))?;
+
+    // Read stdout on a dedicated thread and pass lines through a channel. The
+    // old `reader.lines()` loop blocked forever if the helper stopped printing
+    // without exiting, so the Rust-side deadline never got a chance to run.
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut reader_handle = None;
     if let Some(out) = child.stdout.take() {
-        let reader = BufReader::new(out);
-        for line in reader.lines() {
-            match line {
-                Ok(l) if !l.trim().is_empty() => on_line(l),
-                Ok(_) => {}
-                Err(_) => break,
+        reader_handle = Some(std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) if !l.trim().is_empty() => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }));
+    }
+
+    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms as u64));
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok(line) => on_line(line),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
         }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Let the reader drain the pipe, then take whatever is left,
+                // so a `result` line written just before exit is not lost.
+                if let Some(handle) = reader_handle.take() {
+                    let _ = handle.join();
+                }
+                while let Ok(line) = rx.try_recv() {
+                    on_line(line);
+                }
+                return Ok(status.code().unwrap_or(-1));
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("等待升级辅助进程结束失败：{e}")),
+        }
+        if let Some(deadline) = deadline {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = reader_handle.take() {
+                    let _ = handle.join();
+                }
+                return Err(format!(
+                    "升级辅助进程超过 {} ms 未结束，已终止。",
+                    timeout_ms.unwrap_or(0)
+                ));
+            }
+        }
+        sleep(Duration::from_millis(50));
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待升级辅助进程结束失败：{e}"))?;
-    Ok(status.code().unwrap_or(-1))
 }
 
 /// Parse a staged image one more time and refuse anything the parser did not
@@ -802,9 +941,55 @@ fn run_helper(
 /// safety check is how the two copies end up disagreeing, and the parser's is
 /// the stricter one — it also compares CID/MID when they are known.
 fn verify_image(bytes: &[u8]) -> Result<FirmwareImage, String> {
+    if bytes.len() > MAX_FIRMWARE_BYTES {
+        return Err(format!(
+            "固件文件超过 {} MiB 上限（收到 {} 字节）。",
+            MAX_FIRMWARE_BYTES / (1024 * 1024),
+            bytes.len()
+        ));
+    }
     let img = parse_image("firmware.bin".into(), bytes.len() as u64, bytes)?;
     if !img.compatible {
         return Err(format!("拒绝刷入：{}", img.compatibility));
+    }
+    // The parser walks at most four headers. If the chain continues past that,
+    // the remaining images were never checked, so this package cannot be
+    // treated as verified — the vendor engine would still flash all of it.
+    if img.images_truncated {
+        return Err(
+            "拒绝刷入：固件包的镜像链超过 4 份，解析上限之外的镜像未校验。".to_string(),
+        );
+    }
+    let declared_end = (img.header_length as u64)
+        .checked_add(img.firmware_length as u64)
+        .ok_or_else(|| "拒绝刷入：固件头声明的长度溢出。".to_string())?;
+    if declared_end > bytes.len() as u64 {
+        return Err(format!(
+            "拒绝刷入：固件包被截断（头部声明 {declared_end} 字节，实际 {} 字节）。",
+            bytes.len()
+        ));
+    }
+    for im in &img.images {
+        if !(8..=0x2000).contains(&im.header_length) {
+            return Err(format!(
+                "拒绝刷入：第 {} 份镜像的头长度 {} 不在 8..=8192 范围内。",
+                im.index, im.header_length
+            ));
+        }
+        let end = (im.offset as u64)
+            .checked_add(im.header_length as u64)
+            .and_then(|v| v.checked_add(im.firmware_length as u64))
+            .ok_or_else(|| {
+                format!("拒绝刷入：第 {} 份镜像的长度字段溢出。", im.index)
+            })?;
+        if end > bytes.len() as u64 {
+            return Err(format!(
+                "拒绝刷入：第 {} 份镜像被截断（声明到 {} 字节，实际 {} 字节）。",
+                im.index,
+                end,
+                bytes.len()
+            ));
+        }
     }
     Ok(img)
 }
@@ -813,6 +998,7 @@ fn verify_image(bytes: &[u8]) -> Result<FirmwareImage, String> {
 /// the DLL parses the header and lists devices, nothing is written.
 #[tauri::command(async)]
 fn firmware_probe(bytes: Vec<u8>) -> Result<FwProbe, String> {
+    let _guard = FlashGuard::acquire()?;
     verify_image(&bytes)?;
     let dir = stage_upgrade_env()?;
     let bin_path = dir.join("staged.bin");
@@ -821,7 +1007,7 @@ fn firmware_probe(bytes: Vec<u8>) -> Result<FwProbe, String> {
     let mut boot_count = 0u32;
     let mut boot_devices = Vec::new();
     let mut logs = Vec::new();
-    let code = run_helper(&dir, "probe", &bin_path, None, |line| {
+    let code = run_helper(&dir, "probe", &bin_path, Some(FW_PROBE_TIMEOUT_MS), |line| {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             match v.get("ev").and_then(|e| e.as_str()) {
                 Some("boot") => {
@@ -864,6 +1050,7 @@ fn firmware_flash(
     bytes: Vec<u8>,
 ) -> Result<serde_json::Value, String> {
     use tauri::Emitter;
+    let _guard = FlashGuard::acquire()?;
     verify_image(&bytes)?;
     let dir = stage_upgrade_env()?;
     let bin_path = dir.join("staged.bin");
@@ -871,7 +1058,7 @@ fn firmware_flash(
 
     let mut final_value = serde_json::json!({ "ev": "result", "ok": false });
     let mut saw_result = false;
-    let code = run_helper(&dir, "flash", &bin_path, Some(120_000), |line| {
+    let result = run_helper(&dir, "flash", &bin_path, Some(FW_FLASH_TIMEOUT_MS), |line| {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
             if v.get("ev").and_then(|e| e.as_str()) == Some("result") {
                 final_value = v.clone();
@@ -879,11 +1066,12 @@ fn firmware_flash(
             }
             let _ = window.emit("fw-event", v);
         }
-    })?;
+    });
+    let _ = std::fs::remove_file(&bin_path);
+    let code = result?;
     if code != 0 && !saw_result {
         final_value = serde_json::json!({ "ev": "result", "ok": false, "exit": code });
     }
-    let _ = std::fs::remove_file(&bin_path);
     Ok(final_value)
 }
 
@@ -3023,5 +3211,48 @@ mod firmware_header_tests {
         let img = parse_image("big.bin".into(), h.len() as u64, &h).unwrap();
         assert!(!img.compatible);
         assert!(img.compatibility.contains("8192"), "实际: {}", img.compatibility);
+    }
+
+    #[test]
+    fn rejects_a_truncated_firmware_body() {
+        // Valid header CRC, but the declared 4096-byte body is absent.
+        let mut h = build_header(720, 210, 0);
+        h.truncate(1024);
+        let img = parse_image("trunc.bin".into(), h.len() as u64, &h).unwrap();
+        assert!(!img.compatible, "截断的固件体不应被判为兼容");
+        assert!(
+            img.compatibility.contains("截断"),
+            "应提示固件体被截断，实际: {}",
+            img.compatibility
+        );
+        assert!(verify_image(&h).is_err(), "刷写路径也必须拒绝截断包");
+    }
+
+    #[test]
+    fn rejects_a_zero_length_firmware_body() {
+        let mut h = build_header(720, 210, 0);
+        h[8..12].copy_from_slice(&0u32.to_le_bytes());
+        fix_crc(&mut h);
+        let img = parse_image("empty.bin".into(), h.len() as u64, &h).unwrap();
+        assert!(!img.compatible);
+        assert!(
+            img.compatibility.contains("长度为 0"),
+            "应提示固件体长度为 0，实际: {}",
+            img.compatibility
+        );
+    }
+
+    #[test]
+    fn marks_a_chain_longer_than_the_walk_limit() {
+        const STEP: usize = 0x3000;
+        let mut file = vec![0u8; STEP * 5];
+        for i in 0..5 {
+            let h = build_header(720, 210, STEP as u32);
+            let at = i * STEP;
+            file[at..at + h.len()].copy_from_slice(&h);
+        }
+        let img = parse_image("five.bin".into(), file.len() as u64, &file).unwrap();
+        assert_eq!(img.images.len(), 4);
+        assert!(img.images_truncated, "第 5 份镜像必须被标记为未校验");
     }
 }

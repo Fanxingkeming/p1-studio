@@ -37,7 +37,7 @@ PY
 front="$(cat "$ROOT/ui/index.html" "$ROOT/ui/app.js" "$ROOT/ui/styles.css" | wc -c)"
 echo "frontend: ${front} bytes before compression"
 
-(cd "$ROOT/src-tauri" && cargo build --release)
+(cd "$ROOT/src-tauri" && cargo build --release --locked)
 
 out="$ROOT/out"
 mkdir -p "$out"

@@ -15,6 +15,20 @@ const tauriEvent = window.__TAURI__?.event;
 
 const $ = (id) => document.getElementById(id);
 
+/** Firmware files are tens of KiB; 8 MiB rejects a wrong pick before IPC. */
+const MAX_FIRMWARE_BYTES = 8 * 1024 * 1024;
+
+/** Escape every value that came from a file header or a backend error. */
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
 const PAGE_META = {
   overview: ['概览', '设备状态与快捷操作'],
   dpi: ['DPI', '档位数值与当前档位'],
@@ -649,9 +663,10 @@ function pokeVerdict(pokeMs) {
 }
 
 async function pollStatus(origin = '定时') {
-  // During pairing the receiver is busy negotiating; polling it for a status
-  // snapshot would steal the very replies the pairing window is waiting for.
-  if (pollBusy || state.pairing) return;
+  // During pairing the receiver is busy negotiating; during flashing the
+  // vendor helper owns the device. Polling either time steals replies or
+  // contends for the HID handle, so both get the same refusal.
+  if (pollBusy || state.pairing || state.flashing) return;
   pollBusy = true;
   try {
     // The battery costs an extra command round trip; the poll only needs to know
@@ -725,7 +740,7 @@ function schedulePoll() {
  * nudges one poll immediately. Throttled, because pointermove is chatty.
  */
 function pokePoll() {
-  if (state.online || state.pairing) return;
+  if (state.online || state.pairing || state.flashing) return;
   const now = Date.now();
   if (now - lastPoke < 800) return;
   lastPoke = now;
@@ -1367,6 +1382,22 @@ async function resetKeyDefaults() {
   if (Object.keys(state.keyDraft).length) await applyKeyDraft();
 }
 
+/** Reject an oversized pick before `arrayBuffer()` turns it into a memory spike. */
+function assertFirmwareSize(file) {
+  if (file.size > MAX_FIRMWARE_BYTES) {
+    throw new Error(
+      `固件文件 ${file.size.toLocaleString()} 字节，超过 ` +
+        `${MAX_FIRMWARE_BYTES.toLocaleString()} 字节上限，已拒绝读取。`
+    );
+  }
+}
+
+/** Read a firmware file once, with the same cap the Rust side enforces. */
+async function firmwareBytes(file) {
+  assertFirmwareSize(file);
+  return Array.from(new Uint8Array(await file.arrayBuffer()));
+}
+
 /**
  * Read a vendor firmware image and say whether it belongs on this device.
  *
@@ -1382,6 +1413,7 @@ async function inspectFirmware(file) {
   box.classList.remove('hidden');
   box.innerHTML = '<p class="note">正在解析…</p>';
   try {
+    assertFirmwareSize(file);
     // The whole file, not just the header: an upgrade container can chain a
     // second image behind `nextFileAddress`, which always sits past the 8 KiB
     // header — a header-only slice made that chain invisible. Images are tens
@@ -1393,33 +1425,36 @@ async function inspectFirmware(file) {
       header: Array.from(new Uint8Array(slice)),
     });
     state.firmware = img;
+    const esc = escapeHtml;
     const rows = [
-      ['文件', img.fileName],
-      ['大小', `${img.fileSize.toLocaleString()} 字节（固件体 ${img.firmwareLength.toLocaleString()}）`],
-      ['固件版本', `<b>${img.version}</b>`],
-      ['适用', `${img.deviceTypeLabel}（类型 ${img.deviceType}）`],
-      ['主控芯片', `<b>${img.icName || '—'}</b>`],
-      ['CID / MID', `${img.cid} / ${img.mid}`],
-      ['产品名', img.productName || '—'],
-      ['传感器', img.sensorName || '—'],
-      ['头部 CRC / 长度', `0x${img.headCrc.toString(16)} / ${img.headerLength}`],
+      ['文件', esc(img.fileName)],
+      ['大小', esc(`${img.fileSize.toLocaleString()} 字节（固件体 ${img.firmwareLength.toLocaleString()}）`)],
+      ['固件版本', `<b>${esc(img.version)}</b>`],
+      ['适用', esc(`${img.deviceTypeLabel}（类型 ${img.deviceType}）`)],
+      ['主控芯片', `<b>${esc(img.icName || '—')}</b>`],
+      ['CID / MID', esc(`${img.cid} / ${img.mid}`)],
+      ['产品名', esc(img.productName || '—')],
+      ['传感器', esc(img.sensorName || '—')],
+      ['头部 CRC / 长度', esc(`0x${img.headCrc.toString(16)} / ${img.headerLength}`)],
       ['包含镜像', (() => {
         const list = img.images || [];
         const head = list.length > 1
-          ? list.map((im) => `#${im.index} ${im.deviceTypeLabel} ${im.icName || '?'} ${im.firmwareLength} 字节`).join(' ｜ ')
+          ? list
+            .map((im) => `#${im.index} ${esc(im.deviceTypeLabel)} ${esc(im.icName || '?')} ${im.firmwareLength} 字节`)
+            .join(' ｜ ')
           : '1 份';
         return img.imagesTruncated ? `${head}（已达解析上限 4 份，后面可能还有）` : head;
       })()],
-      ['bootloader 输入端点', img.bootInputEndpoint || '—'],
-      ['bootloader 输出端点', img.bootOutputEndpoint || '—'],
-      ['进入升级命令', img.resetToUpdateModeCmd || '—'],
-      ['准备下载命令', img.prepareDownloadCmd || '—'],
-      ['数据下载命令', img.dataDownloadCmd || '—'],
+      ['bootloader 输入端点', esc(img.bootInputEndpoint || '—')],
+      ['bootloader 输出端点', esc(img.bootOutputEndpoint || '—')],
+      ['进入升级命令', esc(img.resetToUpdateModeCmd || '—')],
+      ['准备下载命令', esc(img.prepareDownloadCmd || '—')],
+      ['数据下载命令', esc(img.dataDownloadCmd || '—')],
     ];
     box.innerHTML = `
-      <div class="fw-verdict ${img.compatible ? 'ok' : 'no'}">${img.compatibility}</div>
+      <div class="fw-verdict ${img.compatible ? 'ok' : 'no'}">${esc(img.compatibility)}</div>
       <ul class="kv">
-        ${rows.map(([k, v]) => `<li><span>${k}</span><b>${v}</b></li>`).join('')}
+        ${rows.map(([k, v]) => `<li><span>${esc(k)}</span><b>${v}</b></li>`).join('')}
       </ul>
       <p class="note">
         上面的三条命令与 bootloader 端点都来自这个文件本身。它们是厂商升级库实际使用的参数，
@@ -1431,7 +1466,7 @@ async function inspectFirmware(file) {
     logLine(`固件包 ${img.fileName}：${img.compatibility}`);
     toast(img.compatible ? 'ok' : 'err', img.compatible ? '固件包与本机匹配' : '固件包与本机不匹配');
   } catch (e) {
-    box.innerHTML = `<div class="fw-verdict no">${e}</div>`;
+    box.innerHTML = `<div class="fw-verdict no">${escapeHtml(e)}</div>`;
     logLine(`固件包解析失败：${e}`);
     toast('err', String(e));
   }
@@ -1450,7 +1485,7 @@ async function probeFirmware() {
   btn.disabled = true;
   status.textContent = '正在解析固件包并询问厂商升级库…';
   try {
-    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    const bytes = await firmwareBytes(file);
     const probe = await invoke('firmware_probe', { bytes });
     if (probe.bootCount === 1) {
       status.textContent = `bootloader 就绪：${probe.bootDevices[0]}。可以开始刷写。`;
@@ -1515,7 +1550,7 @@ async function flashFirmware() {
   });
   try {
     unlisten = await listenForEvents();
-    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    const bytes = await firmwareBytes(file);
     const result = await invoke('firmware_flash', { bytes });
     if (result && result.ok) {
       toast('ok', '固件刷写完成');
