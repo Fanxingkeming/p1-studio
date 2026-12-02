@@ -48,7 +48,7 @@
         <div class="nav-group-title">维护</div>
         <button class="nav-item" data-page="connection"><i aria-hidden="true">⇄</i><span>连接</span></button>
         <button class="nav-item" data-page="firmware"><i aria-hidden="true">⇪</i><span>固件</span></button>
-        <button class="nav-item" data-page="diagnostics"><i aria-hidden="true">⚙</i><span>诊断</span></button>
+        <button class="nav-item" data-page="diagnostics"><i aria-hidden="true">ⓘ</i><span>关于</span></button>
       </div>
     </nav>
 
@@ -182,7 +182,7 @@
             <button class="btn" id="btn-restore-stages">恢复出厂 DPI 档位</button>
           </div>
           <p class="note" id="quick-note">
-            所有数值都直接读自接收器，不做推测或缓存。配置的导出与导入在诊断页 ——
+            所有数值都直接读自接收器，不做推测或缓存。配置的导出与导入在「关于」页 ——
             那两个动作直接读写整块 192 字节，和查看原始块放在一起更合适。
           </p>
         </div>
@@ -391,45 +391,6 @@
         <ul class="diff-list hidden" id="diff-rate"></ul>
       </div>
 
-      <div class="card hidden" id="card-rgb">
-        <div class="card-head">
-          <h3>接收器指示灯</h3>
-          <span class="chip">4K 接收器</span>
-        </div>
-        <div class="field">
-          <label for="in-rgb-mode">灯效模式</label>
-          <div class="field-control">
-            <select id="in-rgb-mode">
-              <option value="1">连接状态</option>
-              <option value="2">电量状态</option>
-              <option value="3">仅电量</option>
-            </select>
-          </div>
-        </div>
-        <div class="rgb-colors">
-          <label class="rgb-pick"><input type="color" id="in-rgb-1" value="#00ff00" /><span id="lbl-rgb-1">颜色 1</span></label>
-          <label class="rgb-pick"><input type="color" id="in-rgb-2" value="#ffff00" /><span id="lbl-rgb-2">颜色 2</span></label>
-          <label class="rgb-pick"><input type="color" id="in-rgb-3" value="#ff0000" /><span id="lbl-rgb-3">颜色 3</span></label>
-        </div>
-        <p class="note" id="rgb-note">读取中…</p>
-        <details class="why">
-          <summary>设计依据：三档灯色与写入后的回读</summary>
-          <p class="note">
-            这是 4K 接收器上的三档指示灯，用命令 <code>0x14 / 0x15</code> 读写，
-            与官方驱动的 <code>CS_UsbServer_Set4KDongleRGB</code> 同一条链路。
-            三个颜色不是三颗灯，而是所选模式切换的三档 —— 电量模式下就是满电、半电、低电。
-            写入后本程序会重新读回核对，读不回来就如实说没有应答，不假装成功。
-          </p>
-        </details>
-        <div class="card-actions">
-          <button class="pending" type="button" id="pending-rgb" aria-expanded="false" aria-controls="diff-rgb" title="查看会写入哪些值">无未应用改动</button>
-          <span class="write-stamp" id="stamp-rgb"></span>
-          <button class="btn ghost" id="btn-rgb-revert" disabled>撤销</button>
-          <button class="btn primary" id="btn-rgb-apply" disabled>应用</button>
-        </div>
-        <ul class="diff-list hidden" id="diff-rgb"></ul>
-      </div>
-
       <div class="card hidden" id="card-longrange">
         <div class="card-head">
           <h3>长距离模式</h3>
@@ -473,23 +434,43 @@
         </details>
       </div>
 
-      <div class="card">
-        <h3>恢复出厂设置</h3>
+      <div class="card hidden" id="card-rgb">
+        <div class="card-head">
+          <h3>接收器指示灯</h3>
+          <span class="chip">4K 接收器</span>
+        </div>
         <div class="field">
-          <label>清空设备上所有配置</label>
+          <label for="in-rgb-mode">灯效模式</label>
           <div class="field-control">
-            <button class="btn danger" id="btn-factory-reset">恢复出厂…</button>
+            <select id="in-rgb-mode">
+              <option value="1">连接状态</option>
+              <option value="2">电量状态</option>
+              <option value="3">仅电量</option>
+            </select>
           </div>
         </div>
-        <p class="note" id="reset-note">
-          这是命令 <code>0x09</code>（ClearSetting），会把设备闪存里的全部用户配置清零：
-          DPI 档位、RGB 颜色、按键防抖、休眠字段（<code>0x00AD</code>，界面不提供修改）、
-          长距离模式、接收器灯效，全部回到出厂值。
-        </p>
-        <p class="note">
-          协议里没有任何撤销指令 —— 执行前请先在诊断页用「导出配置块」备份一份 192 字节原文。
-          本程序在日常生活中绝不自动发送这条命令，点这里也不会立刻执行。
-        </p>
+        <div class="rgb-colors">
+          <label class="rgb-pick"><input type="color" id="in-rgb-1" value="#00ff00" /><span id="lbl-rgb-1">颜色 1</span></label>
+          <label class="rgb-pick"><input type="color" id="in-rgb-2" value="#ffff00" /><span id="lbl-rgb-2">颜色 2</span></label>
+          <label class="rgb-pick"><input type="color" id="in-rgb-3" value="#ff0000" /><span id="lbl-rgb-3">颜色 3</span></label>
+        </div>
+        <p class="note" id="rgb-note">读取中…</p>
+        <details class="why">
+          <summary>设计依据：三档灯色与写入后的回读</summary>
+          <p class="note">
+            这是 4K 接收器上的三档指示灯，用命令 <code>0x14 / 0x15</code> 读写，
+            与官方驱动的 <code>CS_UsbServer_Set4KDongleRGB</code> 同一条链路。
+            三个颜色不是三颗灯，而是所选模式切换的三档 —— 电量模式下就是满电、半电、低电。
+            写入后本程序会重新读回核对，读不回来就如实说没有应答，不假装成功。
+          </p>
+        </details>
+        <div class="card-actions">
+          <button class="pending" type="button" id="pending-rgb" aria-expanded="false" aria-controls="diff-rgb" title="查看会写入哪些值">无未应用改动</button>
+          <span class="write-stamp" id="stamp-rgb"></span>
+          <button class="btn ghost" id="btn-rgb-revert" disabled>撤销</button>
+          <button class="btn primary" id="btn-rgb-apply" disabled>应用</button>
+        </div>
+        <ul class="diff-list hidden" id="diff-rgb"></ul>
       </div>
 
     </section>
@@ -710,6 +691,24 @@
         <p class="note">
           本程序不从网络下载固件，也不自动更新；「检查新版本」只是打开发布页，
           由你自己决定要不要换。
+        </p>
+      </div>
+      <div class="card">
+        <h3>恢复出厂设置</h3>
+        <div class="field">
+          <label>清空设备上所有配置</label>
+          <div class="field-control">
+            <button class="btn danger" id="btn-factory-reset">恢复出厂…</button>
+          </div>
+        </div>
+        <p class="note" id="reset-note">
+          这是命令 <code>0x09</code>（ClearSetting），会把设备闪存里的全部用户配置清零：
+          DPI 档位、RGB 颜色、按键防抖、休眠字段（<code>0x00AD</code>，界面不提供修改）、
+          长距离模式、接收器灯效，全部回到出厂值。
+        </p>
+        <p class="note">
+          协议里没有任何撤销指令 —— 执行前请先用本页上方的「导出配置文件」备份一份 192 字节原文。
+          本程序在日常生活中绝不自动发送这条命令，点这里也不会立刻执行。
         </p>
       </div>
     </section>

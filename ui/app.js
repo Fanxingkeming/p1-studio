@@ -36,7 +36,7 @@ const PAGE_META = {
   performance: ['性能', '防抖、修正与传感器选项'],
   connection: ['连接', '2.4G 重新配对与蓝牙连接'],
   firmware: ['固件', '当前版本、固件包校验与升级通道'],
-  diagnostics: ['诊断', '原始配置块与运行日志'],
+  diagnostics: ['关于', '版本、配置块与恢复出厂'],
 };
 
 // Report-rate codes, in the order the device stores them.
@@ -70,7 +70,7 @@ const state = {
   pairing: false,
   /** Last successful/failed write per card, kept on screen instead of a toast. */
   lastWrite: {},
-  /** Recent writes this run, newest first, for 诊断 → 最近写入. */
+  /** Recent writes this run, newest first, for 关于 → 最近写入. */
   writes: [],
 };
 

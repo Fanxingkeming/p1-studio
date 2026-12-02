@@ -430,6 +430,16 @@ const BARS = [
   document.getElementById('ask-cancel').click();
   await settle();
 
+  console.log('ui-smoke: 页面归属与命名');
+  // 恢复出厂从性能页移到「关于」页，指示灯卡沉到性能页页尾。
+  check('导航显示「关于」', [...document.querySelectorAll('.nav-item')].some((b) => b.textContent.includes('关于')));
+  const resetCard = document.getElementById('btn-factory-reset').closest('.card');
+  check('恢复出厂在关于页', resetCard.closest('.page').id === 'page-diagnostics');
+  const perfCards = [...document.querySelectorAll('#page-performance > .card')];
+  check('指示灯卡在性能页末尾', perfCards[perfCards.length - 1].id === 'card-rgb',
+    perfCards.map((c) => c.id).join(','));
+  check('恢复出厂不在性能页', !document.getElementById('page-performance').contains(resetCard));
+
   console.log(`ui-smoke: ${failures === 0 ? '通过' : `${failures} 项失败`}`);
   process.exit(failures === 0 ? 0 : 1);
 })();
