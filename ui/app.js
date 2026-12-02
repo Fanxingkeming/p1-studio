@@ -1544,18 +1544,9 @@ function renderDpi() {
     const row = document.createElement('div');
     row.className = `dpi-row-item${index === active ? ' current' : ''}`;
 
-    const labelBox = document.createElement('div');
-    labelBox.className = 'dpi-row-label';
+    // Style B composition: the value leads (scan anchor), the stage label is
+    // a quiet tag after it, and the LED chip travels at the right.
     const ledHex = stageColor(index);
-    const chip = document.createElement('span');
-    chip.className = `dpi-tab-chip ${isLightColor(ledHex) ? 'on-light' : 'on-dark'}`;
-    chip.style.background = ledHex;
-    chip.title = `LED 实际颜色 ${ledHex}`;
-    const label = document.createElement('span');
-    label.className = 'dpi-row-label-text';
-    label.textContent = `DPI ${index + 1}`;
-    labelBox.append(chip, label);
-    row.append(labelBox);
 
     const slider = document.createElement('input');
     slider.type = 'range';
@@ -1594,7 +1585,14 @@ function renderDpi() {
     slider.addEventListener('change', () => commitValue(slider.value));
     paintFill();
     field.addEventListener('change', () => commitValue(field.value));
-    row.append(slider, field);
+    const label = document.createElement('span');
+    label.className = 'dpi-row-label';
+    label.textContent = `DPI ${index + 1}`;
+    const chip = document.createElement('span');
+    chip.className = `dpi-tab-chip ${isLightColor(ledHex) ? 'on-light' : 'on-dark'}`;
+    chip.style.background = ledHex;
+    chip.title = `LED 实际颜色 ${ledHex}`;
+    row.append(field, label, slider, chip);
 
     if (state.snapshot?.xyIndependent) {
       const y = document.createElement('span');
