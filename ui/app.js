@@ -1581,8 +1581,18 @@ function renderDpi() {
       renderDpi();
       renderOverview();
     };
-    slider.addEventListener('input', () => { field.value = slider.value; });
+    // A filled track reads as "how far into the range" — the all-grey rail
+    // was the flattest part of the page.
+    const paintFill = () => {
+      const pct = ((Number(slider.value) - CPI_MIN) / (CPI_MAX - CPI_MIN)) * 100;
+      slider.style.setProperty('--fill', `${pct}%`);
+    };
+    slider.addEventListener('input', () => {
+      field.value = slider.value;
+      paintFill();
+    });
     slider.addEventListener('change', () => commitValue(slider.value));
+    paintFill();
     field.addEventListener('change', () => commitValue(field.value));
     row.append(slider, field);
 

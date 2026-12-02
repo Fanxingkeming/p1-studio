@@ -919,9 +919,11 @@ details.why .note:first-of-type { margin-top: 4px; }
   border: 1px solid transparent;
   transition: border-color .15s, background-color .15s;
 }
+/* The current stage anchors on a left bar plus tint — one clear focus
+   without a full ring around a wide row. */
 .dpi-row-item.current {
   background: var(--accent-row);
-  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .dpi-row-label {
@@ -954,7 +956,11 @@ details.why .note:first-of-type { margin-top: 4px; }
   min-width: 0;
   height: 8px;
   border-radius: 999px;
-  background: var(--hairline);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--fill, 50%),
+    var(--hairline) var(--fill, 50%)
+  );
 }
 .dpi-range::-webkit-slider-thumb {
   -webkit-appearance: none;
