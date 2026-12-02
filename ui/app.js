@@ -1538,45 +1538,25 @@ function renderDpi() {
 
   cardsBox.textContent = '';
   stages.slice(0, count).forEach((cpi, index) => {
-    const card = document.createElement('div');
-    card.className = `dpi-card${index === active ? ' current' : ''}`;
+    // Uniform full-width rows with four aligned columns (label / slider /
+    // value / action). Cards were sparse blobs whose sliders never lined up,
+    // and an odd count left a hole in the grid — rows have neither problem.
+    const row = document.createElement('div');
+    row.className = `dpi-row-item${index === active ? ' current' : ''}`;
 
-    // Title row: stage label + LED chip; the right side is either the
-    // "current" pill or the button that makes this stage current.
-    const title = document.createElement('div');
-    title.className = 'dpi-card-title';
-    const label = document.createElement('span');
-    label.className = 'dpi-card-label';
-    label.textContent = `DPI ${index + 1}`;
+    const labelBox = document.createElement('div');
+    labelBox.className = 'dpi-row-label';
     const ledHex = stageColor(index);
     const chip = document.createElement('span');
     chip.className = `dpi-tab-chip ${isLightColor(ledHex) ? 'on-light' : 'on-dark'}`;
     chip.style.background = ledHex;
     chip.title = `LED 实际颜色 ${ledHex}`;
-    title.append(label, chip);
+    const label = document.createElement('span');
+    label.className = 'dpi-row-label-text';
+    label.textContent = `DPI ${index + 1}`;
+    labelBox.append(chip, label);
+    row.append(labelBox);
 
-    if (index === active) {
-      const live = document.createElement('span');
-      live.className = 'dpi-card-live';
-      live.textContent = '当前';
-      title.append(live);
-    } else {
-      const go = document.createElement('button');
-      go.className = 'dpi-card-btn';
-      go.type = 'button';
-      go.textContent = '设为当前';
-      go.disabled = state.busy || !state.online;
-      go.addEventListener('click', () => {
-        edit('activeStage', index);
-        renderDpi();
-      });
-      title.append(go);
-    }
-    card.append(title);
-
-    // Content row: this card edits its own stage — no shared slider to aim.
-    const content = document.createElement('div');
-    content.className = 'dpi-card-content';
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.className = 'dpi-range';
@@ -1587,7 +1567,7 @@ function renderDpi() {
     slider.setAttribute('aria-label', `第 ${index + 1} 档 CPI`);
     const field = document.createElement('input');
     field.type = 'number';
-    field.className = 'dpi-card-num';
+    field.className = 'dpi-row-num';
     field.min = String(CPI_MIN);
     field.max = String(CPI_MAX);
     field.step = String(CPI_STEP);
@@ -1604,17 +1584,37 @@ function renderDpi() {
     slider.addEventListener('input', () => { field.value = slider.value; });
     slider.addEventListener('change', () => commitValue(slider.value));
     field.addEventListener('change', () => commitValue(field.value));
-    content.append(slider, field);
-    card.append(content);
+    row.append(slider, field);
 
     if (state.snapshot?.xyIndependent) {
-      const y = document.createElement('div');
-      y.className = 'dpi-card-y';
-      y.textContent = `Y 轴 ${state.snapshot.dpiStagesY?.[index] ?? cpi} CPI（只读：本应用只写 X/Y 相同的档位）`;
-      card.append(y);
+      const y = document.createElement('span');
+      y.className = 'dpi-row-y';
+      y.textContent = `× ${state.snapshot.dpiStagesY?.[index] ?? cpi}`;
+      y.title = '该档的 Y 轴 CPI（只读：本应用只写 X/Y 相同的档位）';
+      row.append(y);
     }
 
-    cardsBox.append(card);
+    const action = document.createElement('div');
+    action.className = 'dpi-row-action';
+    if (index === active) {
+      const live = document.createElement('span');
+      live.className = 'dpi-card-live';
+      live.textContent = '当前';
+      action.append(live);
+    } else {
+      const go = document.createElement('button');
+      go.className = 'dpi-card-btn';
+      go.type = 'button';
+      go.textContent = '设为当前';
+      go.disabled = state.busy || !state.online;
+      go.addEventListener('click', () => {
+        edit('activeStage', index);
+        renderDpi();
+      });
+      action.append(go);
+    }
+    row.append(action);
+    cardsBox.append(row);
   });
 }
 

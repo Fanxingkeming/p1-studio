@@ -395,17 +395,17 @@ const BARS = [
   console.log('ui-smoke: DPI 档位卡片（ATK 式）');
   // ATK-HUB's own stylesheet: neutral card per stage, brand border on the
   // active one, each card carrying its own slider and number field.
-  const cards = () => document.querySelectorAll('#dpi-cards .dpi-card');
-  check('每档一张卡片', cards().length === 7, String(cards().length));
+  const cards = () => document.querySelectorAll('#dpi-cards .dpi-row-item');
+  check('每档一行', cards().length === 7, String(cards().length));
   check('当前档高亮描边', cards()[2].classList.contains('current'));
   check('当前档带「当前」徽标', !!cards()[2].querySelector('.dpi-card-live'));
   check('非当前档是设为当前按钮', !!cards()[0].querySelector('.dpi-card-btn'));
   const chip0 = cards()[0].querySelector('.dpi-tab-chip');
   check('LED 色片保留设备原色', chip0 && chip0.style.background.replace(/\s/g, '') === 'rgb(47,107,255)',
     chip0 && chip0.style.background);
-  check('卡片底色不是原色', !cards()[0].style.background, cards()[0].style.background);
+  check('行底色不是原色', !cards()[0].style.background, cards()[0].style.background);
 
-  const f3 = cards()[3].querySelector('.dpi-card-num');
+  const f3 = cards()[3].querySelector('.dpi-row-num');
   check('每卡自带数值框', f3.value === '1600', f3.value);
   check('每卡自带滑杆', cards()[3].querySelector('.dpi-range').value === '1600');
   f3.value = '2400';
