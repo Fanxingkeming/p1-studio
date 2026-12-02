@@ -1224,6 +1224,10 @@ async function markOffline(reason) {
       { label: '打开连接页', run: () => switchPage('connection') },
     );
     logLine(`蓝牙模式：${ble.name}（${ble.address}）电量 ${ble.battery ?? '—'}%`);
+    // Bluetooth mode has no receiver in the loop: the LED card (and its
+    // writes) belong to the 4K dongle and must not pretend otherwise.
+    state.mouseOnBt = !!ble.connected;
+    updateRgbVisibility();
     return;
   }
 
@@ -1449,6 +1453,11 @@ function renderStatus(s) {
       : null;
     updateRateButton();
   }
+
+  // A mouse that answered this poll is on the receiver link, not Bluetooth;
+  // keep the LED card's visibility rule fresh without another scan.
+  if (s.online) state.mouseOnBt = false;
+  updateRgbVisibility();
 }
 
 // ── rendering ───────────────────────────────────────────────────────────
@@ -2441,8 +2450,20 @@ function updateRateButton() {
 }
 
 // ── receiver LED ─────────────────────────────────────────────────────────
-// Only a 4K receiver has one; the card stays hidden for anything else, because
-// the probe in `device_info` — not a guess in the catalogue — is what decides.
+// Two conditions, both by fact rather than guess: the dongle must be the 4K
+// one (the backend drops `dongleRgb` for every other product), and the mouse
+// must not be on Bluetooth — that path has no receiver in the loop at all.
+
+/**
+ * The LED card is a receiver feature: visible only while a 4K receiver is the
+ * link the mouse is on. `state.mouseOnBt` is set when a BLE scan sees the mouse
+ * connected over Bluetooth and cleared when the mouse answers a status poll on
+ * the receiver link.
+ */
+function updateRgbVisibility() {
+  const hasLight = !!state.rgbOriginal && !state.mouseOnBt;
+  $('card-rgb').classList.toggle('hidden', !hasLight);
+}
 
 /** The three colours are the three steps the chosen mode switches between. */
 const RGB_STEPS = {
@@ -2453,9 +2474,14 @@ const RGB_STEPS = {
 
 function renderDongleRgb(info) {
   const rgb = info.dongleRgb;
-  const card = $('card-rgb');
-  card.classList.toggle('hidden', !rgb);
-  if (!rgb) return;
+  if (!rgb) {
+    // 1K receivers and wired mice leave this empty — clear any older device's
+    // colours so the predicate cannot resurrect a card from stale state.
+    state.rgbOriginal = null;
+    state.rgbSaved = null;
+    updateRgbVisibility();
+    return;
+  }
   state.rgbOriginal = {
     mode: rgb.mode, color1: rgb.color1, color2: rgb.color2, color3: rgb.color3,
   };
@@ -2467,6 +2493,7 @@ function renderDongleRgb(info) {
   updateRgbLabels();
   $('rgb-note').textContent = `当前：${rgb.modeLabel}。改完点应用，写入后会读回核对。`;
   updateRgbButton();
+  updateRgbVisibility();
 }
 
 function updateRgbLabels() {

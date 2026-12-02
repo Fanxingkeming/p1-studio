@@ -94,10 +94,14 @@ window.HTMLElement.prototype.scrollIntoView = function () {};
 let lastApplyPatch = null;
 // The tests can move this to make the device report a byte the app cannot name.
 let stubSensorMode = 0;
+// And these to fake "4K receiver with a light" / "mouse on Bluetooth".
+let stubDongleRgb = null;
+let stubBleDevices = [];
 window.__TAURI__ = {
   core: {
     invoke: async (cmd, args) => {
-      if (cmd === 'device_info') return { ...deviceInfo };
+      if (cmd === 'device_info') return { ...deviceInfo, dongleRgb: stubDongleRgb };
+      if (cmd === 'bluetooth') return JSON.parse(JSON.stringify(stubBleDevices));
       if (cmd === 'read_all') {
         const snap = JSON.parse(JSON.stringify(snapshot));
         snap.sensorMode = stubSensorMode;
@@ -439,6 +443,28 @@ const BARS = [
   check('指示灯卡在性能页末尾', perfCards[perfCards.length - 1].id === 'card-rgb',
     perfCards.map((c) => c.id).join(','));
   check('恢复出厂不在性能页', !document.getElementById('page-performance').contains(resetCard));
+
+  console.log('ui-smoke: 指示灯卡的显示条件');
+  // 4K receiver: visible. Bluetooth mode: hidden. Back on the receiver: visible.
+  stubDongleRgb = {
+    mode: 1, modeLabel: '连接状态',
+    color1: '#00ff00', color2: '#ffff00', color3: '#ff0000',
+  };
+  await window.loadDevice();
+  const rgbCard = document.getElementById('card-rgb');
+  check('4K 接收器下指示灯卡可见', !rgbCard.classList.contains('hidden'));
+
+  stubBleDevices = [{ name: 'P1 三模', address: 'aa:bb', connected: true, battery: 60 }];
+  await window.markOffline('测试');
+  check('蓝牙模式下隐藏', rgbCard.classList.contains('hidden'));
+
+  stubBleDevices = [];
+  window.renderStatus({ online: true, battery: { level: 80 }, dpi: 1200, dpiIndex: 3, rateByte: 32 });
+  check('回到接收器链路后恢复显示', !rgbCard.classList.contains('hidden'));
+
+  stubDongleRgb = null;
+  await window.loadDevice();
+  check('无灯设备（1K/有线）保持隐藏', rgbCard.classList.contains('hidden'));
 
   console.log(`ui-smoke: ${failures === 0 ? '通过' : `${failures} 项失败`}`);
   process.exit(failures === 0 ? 0 : 1);

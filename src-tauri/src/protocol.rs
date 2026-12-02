@@ -266,6 +266,17 @@ pub const UNKNOWN_PRODUCT: Product = Product {
 };
 
 /// Look a product id up in the catalogue.
+/// Whether this product's dongle carries the indicator LED.
+///
+/// Identity decides, not the 0x15 probe: a 1K receiver has answered that probe
+/// with a plausible payload before, and a wrong "yes" shows a whole card of
+/// controls that write nowhere. Bluetooth mode is a link state rather than a
+/// product fact — the UI hides the card there because no receiver is in the
+/// loop at all.
+pub fn dongle_has_light(product: &Product) -> bool {
+    product.mcu_dongle == MCU_DONGLE_4K
+}
+
 pub fn product_for(pid: u16) -> &'static Product {
     PRODUCTS.iter().find(|p| p.pid == pid).unwrap_or(&UNKNOWN_PRODUCT)
 }
@@ -2452,6 +2463,14 @@ mod tests {
         assert_eq!(product.model, "未知设备");
         assert!(product.mcu_mouse.is_empty());
         assert!(product.mcu_dongle.is_empty());
+    }
+
+    /// The LED card follows dongle identity: 4K has the light, 1K does not.
+    #[test]
+    fn only_the_4k_dongle_offers_the_indicator_light() {
+        assert!(dongle_has_light(product_for(0xf5ac)), "P1 Ultra 4K 带灯");
+        assert!(!dongle_has_light(product_for(0xf5a9)), "P1 Pro Max（1K）不带");
+        assert!(!dongle_has_light(product_for(0xf5a4)), "P1 Pro（1K）不带");
     }
 
     /// An undefined byte must not reach the device. Clamping (the policy for

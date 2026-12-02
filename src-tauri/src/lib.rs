@@ -320,10 +320,15 @@ fn device_info() -> Result<DeviceInfo, String> {
         remember_device(link.product_id, ids);
         let cid = ids.map(|i| i.cid);
         let mid = ids.map(|i| i.mid);
-        // Probed, not looked up: only a 4K receiver answers, and it costs one
-        // round trip on the way in. A receiver without the light simply leaves
-        // this `None`, so no catalogue entry has to guess.
-        let dongle_rgb = link.read_dongle_rgb().map(DongleRgbView::of);
+        // Identity decides first, the probe only confirms: a 1K receiver has
+        // answered 0x15 with a plausible payload before, and a wrong "yes"
+        // shows a whole card of controls that write nowhere. Gating on the
+        // catalogue entry also skips the round trip on dongles without a light.
+        let dongle_rgb = if protocol::dongle_has_light(product) {
+            link.read_dongle_rgb().map(DongleRgbView::of)
+        } else {
+            None
+        };
         // Same "probe, not look up" rule as the light: a device that has no
         // long-range toggle or no profiles simply stays silent, and the UI
         // hides the control. Nothing in the catalogue has to guess which models
