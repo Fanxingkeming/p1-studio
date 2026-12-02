@@ -458,6 +458,8 @@ html, body {
 
 .card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--heading); }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+/* The note and the stage-count picker read as one blob without this. */
+.card-head .row { gap: 14px; }
 .card-head h3 { margin: 0; }
 
 .grid.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
@@ -911,6 +913,10 @@ details.why .note:first-of-type { margin-top: 4px; }
   gap: 8px;
   margin: 4px 0 2px;
 }
+/* An odd stage count leaves one card alone in the last row; stretching it
+   closes the row instead of leaving a half-width hole (ATK's own stylesheet
+   widens a lone .dpi-item the same way). */
+.dpi-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
 .dpi-card {
   background: var(--row-bg);
@@ -960,7 +966,13 @@ details.why .note:first-of-type { margin-top: 4px; }
   color: var(--text-dim);
   font-size: 11.5px;
   cursor: pointer;
+  /* ATK hides per-card actions until the card is in play; six buttons on
+     screen at once were visual noise, and hover/focus still reaches them. */
+  opacity: 0;
+  transition: opacity .15s;
 }
+.dpi-card:hover .dpi-card-btn,
+.dpi-card:focus-within .dpi-card-btn { opacity: 1; }
 .dpi-card-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-chip-line); }
 .dpi-card-btn:disabled { opacity: .45; cursor: default; }
 
