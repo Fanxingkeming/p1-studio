@@ -1229,6 +1229,11 @@ pub struct PairStart {
     /// Whether the mouse was answering before the pairing window opened. The
     /// UI warns on this, because opening the window drops the live link.
     pub was_online: bool,
+    /// Which 0x05 payload the receiver accepted: `cid+mid` or `cid`.
+    pub variant: &'static str,
+    /// True when 0x06 already reports the window open. The UI keeps polling
+    /// even when this is false — the window can take a moment to appear.
+    pub window: bool,
 }
 
 /// One poll inside the pairing window.
@@ -1267,8 +1272,9 @@ fn pair_begin() -> Result<PairStart, String> {
         let ids = link.identity();
         let (cid, mid) = ids.map(|i| (i.cid, i.mid)).unwrap_or((0, 0));
         let was_online = link.mouse_online();
-        link.enter_pair(cid, mid)?;
-        Ok(PairStart { cid, mid, was_online })
+        let variant = link.enter_pair(cid, mid)?;
+        let window = link.pair_window_open();
+        Ok(PairStart { cid, mid, was_online, variant, window })
     })
 }
 
@@ -2731,7 +2737,7 @@ pub fn diagnostic(args: &[String]) {
                 let before_state = before.first().copied();
                 line!("0x06 {:?}", &before[..before.len().min(2)]);
                 match link.enter_pair(cid, mid) {
-                    Ok(()) => line!("enter_pair(0x{cid:02x}, 0x{mid:02x}) sent"),
+                    Ok(variant) => line!("enter_pair(0x{cid:02x}, 0x{mid:02x}) sent as {variant}"),
                     Err(e) => line!("enter_pair failed: {e}"),
                 }
                 let deadline = std::time::Instant::now() + Duration::from_secs(secs);

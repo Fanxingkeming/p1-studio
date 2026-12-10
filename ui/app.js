@@ -967,6 +967,11 @@ async function loadDevice() {
     rail.title = `${full} · ${info.mode} · PID 0x${info.productId.toString(16).toUpperCase()} · 回报率上限 ${info.maxRateHz} Hz`;
     $('dev-name').textContent = full;
     $('dev-mode').textContent = info.mode;
+    const pairDevice = $('pair-device');
+    if (pairDevice) {
+      pairDevice.textContent =
+        `当前接收器：${full} · ${info.mode}（PID 0x${info.productId.toString(16).toUpperCase()}）`;
+    }
     $('m-fw-mouse').textContent = info.firmwareMouse ?? '—';
     $('m-fw-dongle').textContent = info.firmwareDongle ?? '—';
     $('conn-dot').className = 'dot on';
@@ -1070,6 +1075,7 @@ async function startPairing() {
       ? '鼠标现在正通过这个接收器正常工作。重新配对会先断开它几秒；如果它俩本来就是一对，不需要重新配对。'
       : '接收器会打开约 23 秒的对码窗口，期间鼠标暂时失去响应。',
     items: [
+      '只保留要配对的那一个接收器（1K 与 4K 不能混用）',
       '鼠标底部开关拨到 2.4G 档',
       '按住左键 + 中键 + 右键约 3 秒，直到对码指示灯快闪',
       '把鼠标靠近接收器，再点下面的按钮',
@@ -1086,21 +1092,25 @@ async function startPairing() {
   logLine('打开配对窗口…');
 
   let bonded = false;
-  // The receiver only says "pairing" (1) while its window is open, and it
-  // drops back to "bonded" (2) both when a mouse joins and when the countdown
-  // simply runs out. So the tell is whether 2 arrives *early*: with seconds
-  // left on the clock. The mouse answering is the second, independent tell.
+  // State 2 means "bonded"; it is the success tell the vendor's own dialog
+  // uses. Waiting for the countdown to be interrupted (the old condition) made
+  // a 4K receiver that reports the bond only after the window closes look like
+  // a timeout. The window still has to have been open first, so a bond that
+  // existed before this attempt cannot be mistaken for a new one.
   let opened = false;
-  let leftWhenClosed = 0;
   let sawMouse = false;
   try {
     const start = await invoke('pair_begin');
+    opened = start.window === true;
     logLine(
-      `接收器进入对码状态（CID 0x${start.cid.toString(16)} MID 0x${start.mid.toString(16)}）`
+      `配对指令已发送（CID 0x${start.cid.toString(16)} MID 0x${start.mid.toString(16)}，` +
+        `载荷 ${start.variant}${opened ? '，对码窗口已打开' : ''}）`
     );
-    note.textContent =
-      '接收器已进入对码状态，正在等待鼠标…' +
-      '（若鼠标的对码灯已经不闪了，请再长按一次 左键+中键+右键 3 秒）';
+    note.textContent = opened
+      ? '接收器已进入对码状态，正在等待鼠标…' +
+        '（若鼠标的对码灯已经不闪了，请再长按一次 左键+中键+右键 3 秒）'
+      : '配对指令已被接收器接受，正在等它打开对码窗口…' +
+        '（若鼠标的对码灯已经不闪了，请再长按一次 左键+中键+右键 3 秒）';
     const deadline = Date.now() + PAIR_WINDOW_MS;
     while (Date.now() < deadline) {
       await sleep(600);
@@ -1110,13 +1120,9 @@ async function startPairing() {
         note.textContent = '接收器正在等待鼠标，请让鼠标保持快闪并靠近接收器。';
         logLine('配对状态：配对中');
       }
-      if (poll.state === 1) {
-        leftWhenClosed = poll.left;
-      }
-      if (opened && poll.state === 2 && leftWhenClosed > 1) {
-        // Closed early: a mouse joined before the countdown ran out.
+      if (opened && poll.state === 2) {
         bonded = true;
-        logLine(`对码窗口提前结束（还剩 ${leftWhenClosed} 秒）`);
+        logLine('接收器报告已绑定（0x06 状态 2）');
         break;
       }
       if (opened && poll.online) {
@@ -1130,20 +1136,20 @@ async function startPairing() {
     }
 
     if (bonded) {
-      const how = sawMouse ? '鼠标已应答接收器' : '接收器提前结束了对码窗口';
+      const how = sawMouse ? '鼠标已应答接收器' : '接收器报告已绑定';
       note.textContent = `配对成功：${how}。鼠标几秒内会连回来，可以直接移动它试试。`;
       logLine(`配对成功（${how}）`);
       toast('ok', '配对成功');
     } else if (!opened) {
       note.textContent =
-        '接收器没有进入对码状态。请换一个 USB 口插好接收器后再试；' +
-        '部分接收器必须直接插在电脑上（不要经过 USB 集线器）。';
+        '接收器接受了配对指令，但一直没有报告对码窗口。请只保留要配对的这一个接收器，' +
+        '换一个 USB 口直接插在电脑上（不要经过 USB 集线器）后再试。';
       logLine('配对失败：接收器没有打开对码窗口');
       toast('err', '接收器没有进入对码状态');
     } else {
       note.textContent =
         '对码窗口已关闭，期间没有鼠标应答。请确认鼠标在 2.4G 档、有电、靠近接收器，' +
-        '并长按 左键+中键+右键 到指示灯快闪后再试一次。';
+        '并长按 左键+中键+右键 到指示灯快闪后再试一次；4K 接收器配对成功后可能需要重启鼠标。';
       logLine('配对超时：对码窗口内没有鼠标应答');
       toast('err', '这次没有等到鼠标');
     }
@@ -1183,6 +1189,10 @@ async function markOffline(reason) {
   offlineSince = Date.now();
   $('conn-dot').className = 'dot off';
   $('conn-text').textContent = '未连接';
+  const pairDevice = $('pair-device');
+  if (pairDevice) {
+    pairDevice.textContent = '当前接收器：未检测到（请只插要配对的那一个接收器）';
+  }
   // Nothing to write to while the link is down.
   $('btn-rate-apply').disabled = true;
   $('btn-rgb-apply').disabled = true;

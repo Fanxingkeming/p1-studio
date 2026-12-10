@@ -534,15 +534,57 @@ impl Link {
 
     /// Put the receiver into pairing mode (command 0x05) so a mouse can bind to it.
     ///
-    /// The payload is `[cid][mid]` — two bytes, as the vendor DLL builds it.
-    /// The ids come from `identity()`; when the receiver never answered that,
-    /// the old one-byte `[cid]` frame was accepted but did nothing.
+    /// Two payload shapes are in use across the family, and which one a receiver
+    /// takes depends on its generation rather than on the product id:
+    ///
+    ///   * `[cid][mid]` — the shape measured on the 1K receivers here. A 1K
+    ///     receiver rejects the one-byte form with the accept flag set to 1.
+    ///   * `[cid]` — what the vendor's pairing dialog sends
+    ///     (`EnterDonglePairOnlyCid`); this is the fallback for a receiver that
+    ///     refuses the two-byte form, which is the case the 4K generation is
+    ///     suspected of.
+    ///
+    /// Sending the wrong one used to look like success because `send` never read
+    /// the reply. The device echoes the frame with byte 2 set to 1 on refusal, so
+    /// this now checks it and falls back to the other shape. A receiver that
+    /// opens the window without echoing is accepted when 0x06 confirms it.
     ///
     /// This is the one command here that changes the bond: while the receiver is
     /// in pairing mode the current link may drop until something pairs again.
     /// It is therefore only ever called from an explicit user action.
-    pub fn enter_pair(&self, cid: u8, mid: u8) -> Result<(), String> {
-        self.send(cmd::ENTER_PAIR, 0x0000, &[cid, mid])
+    ///
+    /// Returns a label for the payload that was accepted, for the log.
+    pub fn enter_pair(&self, cid: u8, mid: u8) -> Result<&'static str, String> {
+        let mut refused = Vec::new();
+        for (label, payload) in protocol::pair_payloads(cid, mid) {
+            match self.exchange(cmd::ENTER_PAIR, 0x0000, &payload, 400) {
+                Some(reply) if !reply.rejected => return Ok(label),
+                Some(_) => refused.push(label),
+                None => {
+                    // Some receivers act on 0x05 without echoing it. Give the
+                    // window a moment to show up before trying the other shape.
+                    if self.pair_window_open() {
+                        return Ok(label);
+                    }
+                    refused.push(label);
+                }
+            }
+        }
+        Err(format!(
+            "接收器拒绝了两种配对指令（{}）。请确认鼠标在 2.4G 档，并且只插了要配对的那一个接收器。",
+            refused.join(" / ")
+        ))
+    }
+
+    /// Is the receiver's pairing window open right now?
+    ///
+    /// 0x06 answers `[state][seconds_left]`; state 1 is "pairing". Some units
+    /// report a countdown without the state byte, so a non-zero countdown also
+    /// counts. Used only to confirm that a 0x05 write actually opened a window.
+    pub fn pair_window_open(&self) -> bool {
+        self.pair_state_raw()
+            .map(|raw| raw.first() == Some(&1) || raw.get(1).copied().unwrap_or(0) > 0)
+            .unwrap_or(false)
     }
 
     /// Send an arbitrary command and return the payload of the first reply that

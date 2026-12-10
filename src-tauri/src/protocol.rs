@@ -663,6 +663,17 @@ pub fn build_frame(cmd: u8, addr: u16, payload: &[u8]) -> [u8; FRAME_SIZE] {
     out
 }
 
+/// The two 0x05 payload shapes, in the order to try them.
+///
+/// `[cid][mid]` is what the 1K receivers here accept; `[cid]` is the shape the
+/// vendor's `EnterDonglePairOnlyCid` builds and the fallback for a receiver
+/// that refuses the two-byte form. The caller checks the accept flag and moves
+/// on when one is refused, so the order only decides which generation pays one
+/// extra round trip.
+pub fn pair_payloads(cid: u8, mid: u8) -> [(&'static str, Vec<u8>); 2] {
+    [("cid+mid", vec![cid, mid]), ("cid", vec![cid])]
+}
+
 pub fn record_checksum(v0: u8, v1: u8, v2: u8) -> u8 {
     (CHECKSUM_BASE as u32).wrapping_sub((v0 as u32 + v1 as u32 + v2 as u32) & 0xff) as u8
 }
@@ -2051,6 +2062,22 @@ mod tests {
         assert_eq!(f[0], 0x08);
         assert_eq!(f[5], 0x0a);
         assert_eq!(checksum(&f[..16]), f[16]);
+    }
+
+    /// The two pair payloads must stay distinct and in fallback order. A
+    /// regression that sends only one shape is what made a 4K receiver look
+    /// like it had opened a window when it had refused the command.
+    #[test]
+    fn pair_payloads_cover_both_receiver_generations() {
+        let p = pair_payloads(0x1d, 0x2a);
+        assert_eq!(p[0].0, "cid+mid");
+        assert_eq!(p[0].1, vec![0x1d, 0x2a]);
+        assert_eq!(p[1].0, "cid");
+        assert_eq!(p[1].1, vec![0x1d]);
+        // Both must fit the frame's declared length byte.
+        for (_, payload) in p {
+            assert!(payload.len() <= MAX_PAYLOAD);
+        }
     }
 
     #[test]
