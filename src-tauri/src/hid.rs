@@ -110,18 +110,42 @@ pub struct Identity {
     pub device_type: u8,
 }
 
-/// Decode the 0x01 identity reply: `[cid] 02 00 00 [mid] 02 [type] 00`.
+/// Decode the 0x01 identity reply.
 ///
-/// The two `0x02` markers are part of the measured layout. Checking them keeps
-/// an unrelated 8-byte frame from being read as a valid CID/MID pair, which
-/// would then be used for pairing and firmware compatibility.
+/// Two layouts are in the wild, and the markers are what tell them apart:
+///
+///   * `[cid] 02 00 00 [mid] 02 [type] 00` — the 1K receivers measured here.
+///   * `[cid] [mid] 00 00 [cid] [mid] [type] 00` — the 4K receiver, measured
+///     after the official driver paired it successfully. It has no `0x02`
+///     markers, so the old parser rejected it and the whole pairing path then
+///     ran with CID/MID `0,0`.
+///
+/// Checking both the zero padding and the repeated pair keeps an unrelated
+/// 8-byte frame from being accepted as IDs, which would then be used for
+/// pairing and firmware compatibility.
 fn parse_identity(payload: &[u8]) -> Option<Identity> {
-    if payload.len() < CID_MID_LEN || payload[1] != 0x02 || payload[5] != 0x02 {
+    if payload.len() < CID_MID_LEN {
+        return None;
+    }
+    let marked = payload[1] == 0x02 && payload[5] == 0x02;
+    let dense = payload[2] == 0
+        && payload[3] == 0
+        && payload[0] == payload[4]
+        && payload[1] == payload[5];
+    if !marked && !dense {
+        return None;
+    }
+    let (cid, mid) = if marked {
+        (payload[0], payload[4])
+    } else {
+        (payload[0], payload[1])
+    };
+    if cid == 0 && mid == 0 {
         return None;
     }
     Some(Identity {
-        cid: payload[0],
-        mid: payload[4],
+        cid,
+        mid,
         device_type: payload.get(DEVICE_TYPE_INDEX).copied().unwrap_or(0),
     })
 }
@@ -875,11 +899,26 @@ mod identity_tests {
 
     #[test]
     fn decodes_the_measured_identity_frame() {
-        // Measured: 1d 02 00 00 1d 02 01 00
+        // 1K receiver, measured: 1d 02 00 00 1d 02 01 00
         let id = parse_identity(&[0x1d, 0x02, 0, 0, 0x1d, 0x02, 0x01, 0]).unwrap();
         assert_eq!(id.cid, 0x1d);
         assert_eq!(id.mid, 0x1d);
         assert_eq!(id.device_type, 0x01);
+    }
+
+    /// The 4K receiver answers `1d 1d 00 00 1d 1d 01 00` after a successful
+    /// official-driver pairing. Rejecting this frame left `pair_begin` sending
+    /// `[0,0]` and made every 4K pairing attempt fail before it started.
+    #[test]
+    fn decodes_the_dense_4k_identity_frame() {
+        let id = parse_identity(&[0x1d, 0x1d, 0, 0, 0x1d, 0x1d, 0x01, 0]).unwrap();
+        assert_eq!(id.cid, 0x1d);
+        assert_eq!(id.mid, 0x1d);
+        assert_eq!(id.device_type, 0x01);
+        // Distinct ids must not be collapsed into the marker layout's MID.
+        let id = parse_identity(&[0x1d, 0x2a, 0, 0, 0x1d, 0x2a, 0x01, 0]).unwrap();
+        assert_eq!(id.cid, 0x1d);
+        assert_eq!(id.mid, 0x2a);
     }
 
     #[test]
@@ -887,5 +926,9 @@ mod identity_tests {
         assert!(parse_identity(&[0x1d, 0x02, 0, 0]).is_none());
         assert!(parse_identity(&[0x1d, 0x00, 0, 0, 0x1d, 0x02, 0x01, 0]).is_none());
         assert!(parse_identity(&[0x1d, 0x02, 0, 0, 0x1d, 0x00, 0x01, 0]).is_none());
+        // Zero padding is required for the dense layout; a nonzero byte 2 is
+        // not an identity frame even when the repeated pair matches.
+        assert!(parse_identity(&[0x1d, 0x1d, 0x01, 0, 0x1d, 0x1d, 0x01, 0]).is_none());
+        assert!(parse_identity(&[0, 0, 0, 0, 0, 0, 0, 0]).is_none());
     }
 }
