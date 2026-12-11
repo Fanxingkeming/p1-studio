@@ -97,10 +97,64 @@ let stubSensorMode = 0;
 // And these to fake "4K receiver with a light" / "mouse on Bluetooth".
 let stubDongleRgb = null;
 let stubBleDevices = [];
+// Receiver archive stub: two remembered dongles. The mouse was last paired to
+// the 1K one (P1 Pro Max) while the 4K one — the stub deviceInfo above — is
+// what is plugged in, which is exactly the "swap and one-click switch" state.
+let stubReceiverStore = {
+  receivers: [
+    {
+      key: 'f5ac:1d:1d', pid: 0xf5ac, cid: 29, mid: 29,
+      brand: '玄熊猫', model: 'P1 Ultra 4K', mode: '2.4G · 4K 接收器',
+      label: '书桌 4K', fwDongle: 'v1.26',
+      firstSeen: 1770000000, lastSeen: 1770000100, lastPaired: null,
+    },
+    {
+      key: 'f5a9:1d:1d', pid: 0xf5a9, cid: 29, mid: 29,
+      brand: '玄熊猫', model: 'P1 Pro Max', mode: '2.4G',
+      label: '', fwDongle: 'v1.24',
+      firstSeen: 1760000000, lastSeen: 1769999000, lastPaired: 1769999000,
+    },
+  ],
+  boundKey: 'f5a9:1d:1d',
+};
 window.__TAURI__ = {
   core: {
     invoke: async (cmd, args) => {
       if (cmd === 'device_info') return { ...deviceInfo, dongleRgb: stubDongleRgb };
+      if (cmd === 'receivers') return JSON.parse(JSON.stringify(stubReceiverStore));
+      if (cmd === 'receiver_remember') {
+        const key = `${args.pid.toString(16)}:${args.cid.toString(16).padStart(2, '0')}:${args.mid
+          .toString(16).padStart(2, '0')}`;
+        const found = stubReceiverStore.receivers.find((r) => r.key === key);
+        if (found) {
+          found.lastSeen = 1770000200;
+          if (args.fwDongle) found.fwDongle = args.fwDongle;
+        } else {
+          stubReceiverStore.receivers.push({
+            key, pid: args.pid, cid: args.cid, mid: args.mid,
+            brand: args.brand, model: args.model, mode: args.mode,
+            label: '', fwDongle: args.fwDongle ?? null,
+            firstSeen: 1770000200, lastSeen: 1770000200, lastPaired: null,
+          });
+        }
+        return JSON.parse(JSON.stringify(stubReceiverStore));
+      }
+      if (cmd === 'receiver_bound') {
+        stubReceiverStore.boundKey = args.key;
+        const found = stubReceiverStore.receivers.find((r) => r.key === args.key);
+        if (found) found.lastPaired = 1770000300;
+        return JSON.parse(JSON.stringify(stubReceiverStore));
+      }
+      if (cmd === 'receiver_rename') {
+        const found = stubReceiverStore.receivers.find((r) => r.key === args.key);
+        if (found) found.label = String(args.label).trim();
+        return JSON.parse(JSON.stringify(stubReceiverStore));
+      }
+      if (cmd === 'receiver_forget') {
+        stubReceiverStore.receivers = stubReceiverStore.receivers.filter((r) => r.key !== args.key);
+        if (stubReceiverStore.boundKey === args.key) stubReceiverStore.boundKey = null;
+        return JSON.parse(JSON.stringify(stubReceiverStore));
+      }
       if (cmd === 'bluetooth') return JSON.parse(JSON.stringify(stubBleDevices));
       if (cmd === 'read_all') {
         const snap = JSON.parse(JSON.stringify(snapshot));
@@ -180,6 +234,32 @@ const BARS = [
     check(`${bar} 初始为空`, text(bar) === '无未应用改动', text(bar));
     check(`${apply} 初始禁用`, disabled(apply));
   }
+
+  console.log('ui-smoke: 接收器档案（beta）');
+  const rows = [...document.querySelectorAll('#receiver-list .receiver-row')];
+  check('档案里有两台接收器', rows.length === 2, String(rows.length));
+  check('当前插入的排最前', rows[0].textContent.includes('当前插入'), rows[0].textContent.trim().slice(0, 40));
+  check('当前行有高亮框', rows[0].classList.contains('current'));
+  const switchBtn = rows[0].querySelector('button[data-act="switch"]');
+  check('当前行给出一键切换', !!switchBtn && !switchBtn.disabled && switchBtn.textContent.includes('切换'),
+    switchBtn && switchBtn.textContent);
+  const otherBtn = rows[1].querySelector('button[data-key]');
+  check('未插入的行不可切换', otherBtn.disabled && otherBtn.textContent === '未插入', otherBtn.textContent);
+  check('未插入的行无高亮', !rows[1].classList.contains('current'));
+  check('提示点名上次配对的接收器', text('receiver-hint').includes('上次配对的是'), text('receiver-hint'));
+  check('备注名已预填', rows[0].querySelector('input.receiver-label').value === '书桌 4K',
+    rows[0].querySelector('input.receiver-label').value);
+  check('身份信息在行内', rows[0].textContent.includes('F5AC') && rows[0].textContent.includes('CID/MID 29/29'),
+    rows[0].textContent.trim().slice(0, 80));
+
+  console.log('ui-smoke: 接收器备注重命名');
+  const labelInput = rows[0].querySelector('input.receiver-label');
+  labelInput.value = '客厅 4K';
+  labelInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await settle();
+  const rowsAfter = [...document.querySelectorAll('#receiver-list .receiver-row')];
+  check('重命名后标题更新', rowsAfter[0].querySelector('.receiver-title b').textContent === '客厅 4K',
+    rowsAfter[0].querySelector('.receiver-title b').textContent);
 
   console.log('ui-smoke: 草稿只影响所属卡片');
   window.edit('debounce', 12);

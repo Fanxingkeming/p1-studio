@@ -2070,6 +2070,207 @@ fn save_settings(app: tauri::AppHandle, theme: String) -> Result<(), String> {
     std::fs::write(&path, json).map_err(|e| format!("无法写入设置：{e}"))
 }
 
+// ── receiver profiles ────────────────────────────────────────────────────
+//
+// Every receiver this machine has seen is remembered under its product id +
+// CID/MID — the same numbers the 0x05 pairing payload needs. Swapping dongles
+// is then "plug it in, click the row" instead of "which of these is the 4K?".
+// The vendor's own SetDongleIDToMouse (0x1A) would move the bond without a
+// gesture, but current firmware refuses it (measured on a 4K v1.26), so a
+// switch is still the 0x05 re-pair — only with the right ids already in hand.
+//
+// Lives next to settings.json: a cleared WebView profile must not forget the
+// desk's hardware.
+
+/// One receiver this machine has paired with.
+///
+/// `key` is `pid:cid:mid` in lowercase hex (`f5ac:1d:1d`). Two units of the
+/// same model with the same CID/MID collapse into one row — nothing the wire
+// exposes distinguishes them — but a user label can still name them.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiverProfile {
+    pub key: String,
+    pub pid: u16,
+    pub cid: u8,
+    pub mid: u8,
+    pub brand: String,
+    pub model: String,
+    pub mode: String,
+    /// User nickname. Empty means "show the model name".
+    pub label: String,
+    pub fw_dongle: Option<String>,
+    /// Unix seconds — first/last time the app saw this receiver plugged in.
+    pub first_seen: u64,
+    pub last_seen: u64,
+    /// Unix seconds of the last successful pair on this receiver, if any.
+    pub last_paired: Option<u64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiverStore {
+    pub receivers: Vec<ReceiverProfile>,
+    /// Key of the receiver the mouse was last successfully paired to — the
+    /// one the mouse is presumably bound to right now.
+    pub bound_key: Option<String>,
+}
+
+/// The identity key. Must match what the UI computes (`receiverKey` in app.js):
+/// the row that lights up as "current" is the one this function names.
+fn receiver_key(pid: u16, cid: u8, mid: u8) -> String {
+    format!("{pid:x}:{cid:02x}:{mid:02x}")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Upsert one sighting. The model/fw fields track the device, `first_seen`
+/// never moves, `label` belongs to the user and is never touched here.
+fn remember_receiver(
+    store: &mut ReceiverStore,
+    pid: u16,
+    cid: u8,
+    mid: u8,
+    brand: &str,
+    model: &str,
+    mode: &str,
+    fw_dongle: Option<&str>,
+    now: u64,
+) {
+    let key = receiver_key(pid, cid, mid);
+    if let Some(p) = store.receivers.iter_mut().find(|r| r.key == key) {
+        p.last_seen = now;
+        p.brand = brand.to_string();
+        p.model = model.to_string();
+        p.mode = mode.to_string();
+        if fw_dongle.is_some() {
+            p.fw_dongle = fw_dongle.map(str::to_string);
+        }
+        return;
+    }
+    store.receivers.push(ReceiverProfile {
+        key,
+        pid,
+        cid,
+        mid,
+        brand: brand.to_string(),
+        model: model.to_string(),
+        mode: mode.to_string(),
+        label: String::new(),
+        fw_dongle: fw_dongle.map(str::to_string),
+        first_seen: now,
+        last_seen: now,
+        last_paired: None,
+    });
+}
+
+/// `<config>/cn.metaphyuni.hub/receivers.json`, created on demand.
+fn receivers_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("无法定位配置目录：{e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建配置目录：{e}"))?;
+    Ok(dir.join("receivers.json"))
+}
+
+/// Missing or corrupt file means "empty archive", never an error the UI must
+/// handle on first launch — same contract as `load_settings`.
+fn load_receivers(path: &std::path::Path) -> ReceiverStore {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_receivers(path: &std::path::Path, store: &ReceiverStore) -> Result<(), String> {
+    let json =
+        serde_json::to_string_pretty(store).map_err(|e| format!("{e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("无法写入接收器档案：{e}"))
+}
+
+/// The whole archive. Never fails: an unreadable file is an empty archive.
+#[tauri::command(async)]
+fn receivers(app: tauri::AppHandle) -> ReceiverStore {
+    receivers_path(&app)
+        .map(|p| load_receivers(&p))
+        .unwrap_or_default()
+}
+
+/// Record a sighting of the plugged-in receiver and return the archive.
+#[tauri::command(async)]
+fn receiver_remember(
+    app: tauri::AppHandle,
+    pid: u16,
+    cid: u8,
+    mid: u8,
+    brand: String,
+    model: String,
+    mode: String,
+    fw_dongle: Option<String>,
+) -> Result<ReceiverStore, String> {
+    let path = receivers_path(&app)?;
+    let mut store = load_receivers(&path);
+    remember_receiver(
+        &mut store,
+        pid,
+        cid,
+        mid,
+        &brand,
+        &model,
+        &mode,
+        fw_dongle.as_deref(),
+        now_unix(),
+    );
+    save_receivers(&path, &store)?;
+    Ok(store)
+}
+
+/// Mark `key` as the receiver the mouse is now bound to — called after a pair
+/// actually succeeds, never before.
+#[tauri::command(async)]
+fn receiver_bound(app: tauri::AppHandle, key: String) -> Result<ReceiverStore, String> {
+    let path = receivers_path(&app)?;
+    let mut store = load_receivers(&path);
+    let now = now_unix();
+    if let Some(p) = store.receivers.iter_mut().find(|r| r.key == key) {
+        p.last_paired = Some(now);
+        p.last_seen = now;
+    }
+    store.bound_key = Some(key);
+    save_receivers(&path, &store)?;
+    Ok(store)
+}
+
+#[tauri::command(async)]
+fn receiver_rename(app: tauri::AppHandle, key: String, label: String) -> Result<ReceiverStore, String> {
+    let path = receivers_path(&app)?;
+    let mut store = load_receivers(&path);
+    if let Some(p) = store.receivers.iter_mut().find(|r| r.key == key) {
+        p.label = label.trim().to_string();
+    }
+    save_receivers(&path, &store)?;
+    Ok(store)
+}
+
+#[tauri::command(async)]
+fn receiver_forget(app: tauri::AppHandle, key: String) -> Result<ReceiverStore, String> {
+    let path = receivers_path(&app)?;
+    let mut store = load_receivers(&path);
+    store.receivers.retain(|r| r.key != key);
+    if store.bound_key.as_deref() == Some(key.as_str()) {
+        store.bound_key = None;
+    }
+    save_receivers(&path, &store)?;
+    Ok(store)
+}
+
 /// The one list the UI genuinely cannot write itself: the sleep-timeout menu.
 ///
 /// The rest of what this used to return (DPI limits, debounce range, report
@@ -2291,6 +2492,11 @@ pub fn run() {
             capabilities,
             load_settings,
             save_settings,
+            receivers,
+            receiver_remember,
+            receiver_bound,
+            receiver_rename,
+            receiver_forget,
             set_report_rate,
             parse_firmware,
             firmware_probe,
@@ -3523,5 +3729,76 @@ mod guard_tests {
         // Put left click back on button 0 and the same block passes.
         protocol::encode_button(&mut block, 0, protocol::KEY_CLASS_MOUSE, 0x0100);
         assert!(ensure_left_click(&block).is_ok());
+    }
+}
+
+/// The receiver archive: key shape, upsert merge rules, and the file contract
+/// ("missing or corrupt means empty, never an error").
+#[cfg(test)]
+mod receiver_store_tests {
+    use super::*;
+
+    /// A path under the temp dir, unique per test so parallel tests cannot
+    /// see each other's files. Removed on success; left for inspection on fail.
+    fn tmp_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "p1-receivers-test-{}-{tag}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("receivers.json")
+    }
+
+    #[test]
+    fn key_is_pid_cid_mid_in_hex() {
+        // The UI computes the same string in `receiverKey` (app.js); the row
+        // marked "current" is whichever key matches.
+        assert_eq!(receiver_key(0xf5ac, 0x1d, 0x1d), "f5ac:1d:1d");
+        assert_eq!(receiver_key(0xf5a9, 0x1d, 0x1d), "f5a9:1d:1d");
+        assert_eq!(receiver_key(0x0021, 0x01, 0x02), "21:01:02");
+    }
+
+    #[test]
+    fn remember_merges_the_same_receiver_instead_of_duplicating_it() {
+        let mut store = ReceiverStore::default();
+        remember_receiver(&mut store, 0xf5ac, 0x1d, 0x1d, "玄熊猫", "P1 Ultra 4K", "2.4G", Some("v1.26"), 100);
+        remember_receiver(&mut store, 0xf5ac, 0x1d, 0x1d, "玄熊猫", "P1 Ultra 4K", "2.4G", Some("v1.27"), 200);
+        assert_eq!(store.receivers.len(), 1);
+        let p = &store.receivers[0];
+        assert_eq!(p.first_seen, 100, "first_seen 不该被刷新");
+        assert_eq!(p.last_seen, 200);
+        assert_eq!(p.fw_dongle.as_deref(), Some("v1.27"), "固件版本应跟随最新一次");
+    }
+
+    #[test]
+    fn remember_keeps_the_user_label_and_profiles_apart_by_pid() {
+        let mut store = ReceiverStore::default();
+        remember_receiver(&mut store, 0xf5ac, 0x1d, 0x1d, "玄熊猫", "P1 Ultra 4K", "2.4G", None, 100);
+        remember_receiver(&mut store, 0xf5a9, 0x1d, 0x1d, "玄熊猫", "P1 Pro Max", "2.4G", None, 100);
+        assert_eq!(store.receivers.len(), 2, "同 CID/MID 但不同 PID 是两个接收器");
+        // A label survives a later sighting: it belongs to the user.
+        store.receivers[0].label = "书房 4K".into();
+        remember_receiver(&mut store, 0xf5ac, 0x1d, 0x1d, "玄熊猫", "P1 Ultra 4K", "2.4G", None, 300);
+        assert_eq!(store.receivers[0].label, "书房 4K");
+    }
+
+    #[test]
+    fn file_round_trip_and_broken_file_fall_back_to_empty() {
+        let path = tmp_path("roundtrip");
+        let mut store = ReceiverStore::default();
+        remember_receiver(&mut store, 0xf5ac, 0x1d, 0x1d, "玄熊猫", "P1 Ultra 4K", "2.4G", Some("v1.26"), 100);
+        store.receivers[0].label = "书桌".into();
+        store.bound_key = Some("f5ac:1d:1d".into());
+        save_receivers(&path, &store).unwrap();
+        let back = load_receivers(&path);
+        assert_eq!(back.receivers.len(), 1);
+        assert_eq!(back.receivers[0].label, "书桌");
+        assert_eq!(back.bound_key.as_deref(), Some("f5ac:1d:1d"));
+
+        // A missing file and a corrupt file are both "empty archive", not errors.
+        assert!(load_receivers(&path.with_file_name("nope.json")).receivers.is_empty());
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(load_receivers(&path).receivers.is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 }

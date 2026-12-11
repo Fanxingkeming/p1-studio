@@ -1255,3 +1255,51 @@ input.dpi-row-num:focus {
 .kv-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .kv li { border-bottom: 1px solid var(--hairline-soft); padding: 0; }
 .kv li:last-child { border-bottom: 0; }
+
+/* ── receiver archive (beta) ─────────────────────────────────────────── */
+/* One row per remembered dongle: name + label input on the left, the
+   per-row actions on the right. The row that is actually plugged in gets a
+   highlighted border so "which one is current" needs no reading. */
+.receiver-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.receiver-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 10px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--hairline-soft);
+  border-radius: .6rem;
+}
+.receiver-row:last-child { border-bottom-color: transparent; }
+.receiver-row.current {
+  border-color: var(--accent);
+  background: var(--row-bg);
+  margin-bottom: 4px;
+}
+.receiver-row .receiver-body { flex: 1; min-width: 0; }
+.receiver-row .receiver-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.receiver-row .receiver-title b { font-size: 13.5px; }
+.receiver-label {
+  padding: 4px 8px;
+  border-radius: .45rem;
+  border: 1px solid var(--input-line);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  width: 110px;
+}
+.receiver-label::placeholder { color: var(--text-faint); }
+.receiver-meta {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.receiver-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.receiver-actions .btn { white-space: nowrap; }

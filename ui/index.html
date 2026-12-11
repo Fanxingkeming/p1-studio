@@ -527,6 +527,20 @@
     <!-- connection -->
     <section class="page" id="page-connection">
       <div class="card">
+        <div class="card-head">
+          <h3>接收器档案</h3>
+          <span class="pill">beta</span>
+        </div>
+        <p class="note">
+          这台电脑配对过的接收器都会记在这里。换用另一个接收器时把它插上，
+          下面对应行会标「当前插入」，点<b>「切换到此接收器」</b>即可发起对码 ——
+          只需再按住 左键+中键+右键 3 秒。每行可写个备注名，方便区分长得一样的两台。
+        </p>
+        <ul class="receiver-list" id="receiver-list"></ul>
+        <p class="note" id="receiver-hint">还没有记住任何接收器；插上接收器并连上后会自动记入。</p>
+      </div>
+
+      <div class="card">
         <h3>2.4G 重新配对</h3>
         <p class="note" id="pair-device">当前接收器：—</p>
         <ol class="steps">

@@ -65,6 +65,8 @@ const state = {
   /** Consecutive polls that found nothing; drives the poll back-off. */
   missed: 0,
   connection: null,
+  /** Receiver archive from `receivers`: { receivers: [], boundKey: null }. */
+  receiverStore: { receivers: [], boundKey: null },
   lastRaw: '',
   /** True while the pairing window is open; suspends the normal 600 ms poll. */
   pairing: false,
@@ -981,6 +983,7 @@ async function loadDevice() {
     renderDongleRgb(info);
     renderLongRange(info);
     renderProfiles(info);
+    await rememberCurrentReceiver(info);
     await applyDeviceArt(info.name);
     logLine(`已连接 ${info.name}（PID 0x${info.productId.toString(16)}）`);
   } catch (e) {
@@ -1027,6 +1030,175 @@ async function loadConnection() {
   }
 }
 
+// ── receiver archive (beta) ──────────────────────────────────────────────
+//
+// Each dongle this machine has seen is remembered by `pid:cid:mid` — the same
+// numbers the pairing payload needs. Swapping dongles then becomes "plug it
+// in, click the row": the row that lights up is the one that is plugged in,
+// and 切换 runs the usual 0x05 re-pair with the ids already right.
+
+/** The store key the Rust side builds (`receiver_key` in lib.rs). */
+function receiverKey(info) {
+  if (!info || info.cid == null || info.mid == null) return null;
+  return `${info.productId.toString(16)}:${info.cid.toString(16).padStart(2, '0')}:${info.mid
+    .toString(16)
+    .padStart(2, '0')}`;
+}
+
+/** A profile shows the user's nickname when it has one, the model otherwise. */
+const receiverLabel = (r) => (r.label || '').trim() || r.model;
+
+/** Refresh the archive from disk and repaint the card. Never throws. */
+async function loadReceivers() {
+  try {
+    state.receiverStore = (await invoke('receivers')) ?? { receivers: [], boundKey: null };
+  } catch (e) {
+    logLine(`读取接收器档案失败：${e}`);
+    state.receiverStore = { receivers: [], boundKey: null };
+  }
+  renderReceivers();
+}
+
+/** Record a sighting of whatever is plugged in. Called on every connect. */
+async function rememberCurrentReceiver(info) {
+  const key = receiverKey(info);
+  if (!key) return; // ids unknown: there is nothing to pair with later either
+  try {
+    state.receiverStore =
+      (await invoke('receiver_remember', {
+        pid: info.productId,
+        cid: info.cid,
+        mid: info.mid,
+        brand: info.brand,
+        model: info.name,
+        mode: info.mode,
+        fwDongle: info.firmwareDongle ?? null,
+      })) ?? state.receiverStore;
+  } catch (e) {
+    logLine(`记录接收器失败：${e}`);
+  }
+  renderReceivers();
+}
+
+/**
+ * Paint the archive. The plugged-in receiver sorts first and gets the
+ * highlight; its action button is 切换 unless the mouse is already answering
+ * through it (then there is nothing to switch to).
+ */
+function renderReceivers() {
+  const list = $('receiver-list');
+  const hint = $('receiver-hint');
+  if (!list) return;
+  const store = state.receiverStore ?? { receivers: [], boundKey: null };
+  const rows = [...(store.receivers ?? [])];
+  // Current first, then most recently seen.
+  const currentKey = state.online ? receiverKey(state.info) : null;
+  rows.sort(
+    (a, b) => (b.key === currentKey) - (a.key === currentKey) || b.lastSeen - a.lastSeen
+  );
+
+  list.innerHTML = '';
+  for (const r of rows) {
+    const isCurrent = r.key === currentKey;
+    const isBound = store.boundKey === r.key;
+    const li = document.createElement('li');
+    li.className = `receiver-row${isCurrent ? ' current' : ''}`;
+
+    const body = document.createElement('div');
+    body.className = 'receiver-body';
+    const title = document.createElement('div');
+    title.className = 'receiver-title';
+    const name = document.createElement('b');
+    name.textContent = receiverLabel(r);
+    title.append(name);
+    if (isCurrent) {
+      const badge = document.createElement('span');
+      badge.className = 'pill';
+      badge.textContent = '当前插入';
+      title.append(badge);
+    }
+    if (isBound) {
+      const badge = document.createElement('span');
+      badge.className = 'pill';
+      badge.textContent = '已配对';
+      title.append(badge);
+    }
+    const label = document.createElement('input');
+    label.className = 'receiver-label';
+    label.value = r.label || '';
+    label.placeholder = '备注名';
+    label.dataset.key = r.key;
+    title.append(label);
+    body.append(title);
+
+    const meta = document.createElement('div');
+    meta.className = 'receiver-meta';
+    const seen = new Date(r.lastSeen * 1000);
+    const seenText = Number.isFinite(seen.getTime())
+      ? `${seen.getFullYear()}-${String(seen.getMonth() + 1).padStart(2, '0')}-${String(
+          seen.getDate()
+        ).padStart(2, '0')}`
+      : '—';
+    meta.textContent =
+      `PID 0x${r.pid.toString(16).toUpperCase()} · CID/MID ${r.cid}/${r.mid}` +
+      ` · 固件 ${r.fwDongle ?? '—'}` +
+      ` · 上次使用 ${seenText}` +
+      (r.lastPaired ? ` · 上次配对 ${new Date(r.lastPaired * 1000).toLocaleDateString()}` : '');
+    body.append(meta);
+    li.append(body);
+
+    const actions = document.createElement('div');
+    actions.className = 'receiver-actions';
+    const switchBtn = document.createElement('button');
+    switchBtn.className = `btn ${isCurrent && !isBound ? 'primary' : 'ghost'}`;
+    switchBtn.dataset.key = r.key;
+    if (!isCurrent) {
+      switchBtn.textContent = '未插入';
+      switchBtn.disabled = true;
+      switchBtn.title = '把这台接收器插到电脑上，这一行会变成「当前插入」，再点即可切换';
+    } else if (isBound && state.online) {
+      switchBtn.textContent = '已连接';
+      switchBtn.disabled = true;
+      switchBtn.title = '鼠标正通过这个接收器工作，无需切换';
+    } else {
+      switchBtn.textContent = '切换到此接收器';
+      switchBtn.dataset.act = 'switch';
+    }
+    actions.append(switchBtn);
+
+    const forgetBtn = document.createElement('button');
+    forgetBtn.className = 'btn ghost';
+    forgetBtn.textContent = '忘记';
+    forgetBtn.dataset.act = 'forget';
+    forgetBtn.dataset.key = r.key;
+    if (isCurrent) {
+      forgetBtn.disabled = true;
+      forgetBtn.title = '正在使用的接收器不能忘记';
+    }
+    actions.append(forgetBtn);
+    li.append(actions);
+    list.append(li);
+  }
+
+  if (hint) {
+    if (!rows.length) {
+      hint.textContent = '还没有记住任何接收器；插上接收器并连上后会自动记入。';
+    } else if (currentKey) {
+      const cur = rows.find((r) => r.key === currentKey);
+      const bound = rows.find((r) => r.key === store.boundKey);
+      if (cur && bound && cur.key !== bound.key) {
+        hint.textContent =
+          `当前插入的是「${receiverLabel(cur)}」，但鼠标上次配对的是「${receiverLabel(bound)}」。` +
+          '点当前行的「切换到此接收器」，再按住 左键+中键+右键 3 秒即可完成切换。';
+      } else {
+        hint.textContent = '换接收器时把它插上，点对应行的「切换到此接收器」即可。';
+      }
+    } else {
+      hint.textContent = '未检测到接收器（或接收器没有身份信息）。';
+    }
+  }
+}
+
 /**
  * Bluetooth mode lives outside the 2.4 GHz receiver entirely: the mouse shows
  * up as its own HID-over-GATT device, so this scan is independent of whether
@@ -1065,22 +1237,25 @@ const PAIR_WINDOW_MS = 26000;
  * the whole plan up front, and the app then waits through the receiver's own
  * countdown instead of declaring "failed" 300 ms after pressing the button.
  */
-async function startPairing() {
+async function startPairing(profile = null) {
   if (state.pairing) return;
   const note = $('pair-note');
   const wasOnline = state.connection?.online === true;
+  // The archive's 切换 button passes the profile it came from, so the dialog
+  // can name the receiver being switched to instead of "this one".
+  const target = profile ? `「${receiverLabel(profile)}」` : '这个接收器';
   const ok = await askConfirm({
-    title: '重新配对接收器',
+    title: profile ? `切换到 ${target}` : '重新配对接收器',
     text: wasOnline
       ? '鼠标现在正通过这个接收器正常工作。重新配对会先断开它几秒；如果它俩本来就是一对，不需要重新配对。'
-      : '接收器会打开约 23 秒的对码窗口，期间鼠标暂时失去响应。',
+      : `接收器会打开约 23 秒的对码窗口，期间鼠标暂时失去响应。${profile ? `目标：${target}。` : ''}`,
     items: [
       '只保留要配对的那一个接收器（1K 与 4K 不能混用）',
       '鼠标底部开关拨到 2.4G 档',
       '按住左键 + 中键 + 右键约 3 秒，直到对码指示灯快闪',
       '把鼠标靠近接收器，再点下面的按钮',
     ],
-    confirmLabel: '开始配对',
+    confirmLabel: profile ? '切换' : '开始配对',
     danger: wasOnline,
   });
   if (!ok) return;
@@ -1140,6 +1315,17 @@ async function startPairing() {
       note.textContent = `配对成功：${how}。鼠标几秒内会连回来，可以直接移动它试试。`;
       logLine(`配对成功（${how}）`);
       toast('ok', '配对成功');
+      // The archive keeps "which receiver is the mouse on" — only a pair that
+      // actually landed may move that mark.
+      const boundKey = receiverKey(state.info);
+      if (boundKey) {
+        try {
+          state.receiverStore =
+            (await invoke('receiver_bound', { key: boundKey })) ?? state.receiverStore;
+        } catch (e) {
+          logLine(`更新接收器档案失败：${e}`);
+        }
+      }
     } else if (!opened) {
       note.textContent =
         '接收器接受了配对指令，但一直没有报告对码窗口。请只保留要配对的这一个接收器，' +
@@ -1162,6 +1348,7 @@ async function startPairing() {
     btn.disabled = false;
     btn.textContent = '开始配对';
     await loadConnection();
+    renderReceivers();
   }
 }
 
@@ -1187,6 +1374,7 @@ function setEmptyState(offline) {
 async function markOffline(reason) {
   state.online = false;
   offlineSince = Date.now();
+  renderReceivers();
   $('conn-dot').className = 'dot off';
   $('conn-text').textContent = '未连接';
   const pairDevice = $('pair-device');
@@ -3046,7 +3234,47 @@ async function boot() {
     await loadConfig();
     toast('ok', '已重新读取');
   });
-  $('btn-pair').addEventListener('click', startPairing);
+  $('btn-pair').addEventListener('click', () => startPairing());
+  // Receiver archive (beta): the rows are rebuilt on every repaint, so the
+  // buttons are handled by delegation on the list itself.
+  const receiverList = $('receiver-list');
+  receiverList.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-key]');
+    if (!btn || btn.disabled) return;
+    const key = btn.dataset.key;
+    const profile = (state.receiverStore?.receivers ?? []).find((r) => r.key === key);
+    if (btn.dataset.act === 'switch') {
+      if (profile) await startPairing(profile);
+    } else if (btn.dataset.act === 'forget') {
+      const ok = await askConfirm({
+        title: '忘记这个接收器',
+        text: `「${receiverLabel(profile ?? { model: key, label: '' })}」会从档案里移除。下次插上它时会重新记入。`,
+        confirmLabel: '忘记',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        state.receiverStore =
+          (await invoke('receiver_forget', { key })) ?? state.receiverStore;
+        toast('ok', '已从档案移除');
+      } catch (e) {
+        toast('err', `移除失败：${e}`);
+      }
+      renderReceivers();
+    }
+  });
+  receiverList.addEventListener('change', async (event) => {
+    const input = event.target.closest('input.receiver-label');
+    if (!input) return;
+    try {
+      state.receiverStore =
+        (await invoke('receiver_rename', { key: input.dataset.key, label: input.value })) ??
+        state.receiverStore;
+    } catch (e) {
+      toast('err', `保存备注失败：${e}`);
+    }
+    renderReceivers();
+  });
   $('btn-bt-settings').addEventListener('click', async () => {
     try {
       await invoke('open_bluetooth_settings');
@@ -3159,6 +3387,7 @@ async function boot() {
   // sits in a multi-second wake loop and looks like a failed launch.
   await loadDeviceImages();
   banner('正在检测设备…');
+  await loadReceivers();
   await loadDevice();
   await loadConnection();
   try {

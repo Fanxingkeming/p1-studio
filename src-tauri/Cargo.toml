@@ -1,6 +1,6 @@
 [package]
 name = "p1studio"
-version = "1.0.9"
+version = "1.1.0-beta.1"
 description = "Native control panel for the Metaphyuni P1 Ultra 4K"
 edition = "2021"
 rust-version = "1.77"
