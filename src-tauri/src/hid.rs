@@ -709,16 +709,24 @@ impl Link {
     /// wastes round trips: the battery answer is not a config read and does not
     /// fit `accept`. Seeing the raw bytes settles the layout instead.
     pub fn raw_exchange(&self, code: u8, addr: u16, payload: &[u8], listen_ms: i32) -> Vec<String> {
+        self.raw_frame_exchange(build_frame(code, addr, payload), listen_ms)
+    }
+
+    /// Send a caller-built 17-byte frame and report everything that answers.
+    ///
+    /// `--rawframe` uses this while a command's length byte or payload shape is
+    /// still being discovered: `build_frame` always writes `len = payload.len()`,
+    /// and that is exactly the assumption under test.
+    pub fn raw_frame_exchange(&self, frame: [u8; protocol::FRAME_SIZE], listen_ms: i32) -> Vec<String> {
         let mut out = Vec::new();
         drain(&self.dev);
         if let Some(aux) = &self.aux {
             drain(aux);
         }
 
-        let frame = build_frame(code, addr, payload);
         out.push(format!("tx: {}", crate::hex(&frame)));
-        match self.send(code, addr, payload) {
-            Ok(()) => out.push("send: ok".to_string()),
+        match self.dev.send_output_report(&frame) {
+            Ok(_) => out.push("send: ok".to_string()),
             Err(e) => {
                 out.push(format!("send: FAILED {e}"));
                 return out;
@@ -762,6 +770,63 @@ impl Link {
                     Err(e) => out.push(format!("feature 0x06: error {e}")),
                 }
             }
+        }
+        out
+    }
+
+    /// Send a caller-built HID report and report everything that answers.
+    ///
+    /// `mode` selects the transport:
+    ///   * `output` — `HidD_SetOutputReport` (what every command here uses)
+    ///   * `write`  — `WriteFile`, which is what the vendor's `UsbServer_*`
+    ///     wrappers appear to use for their `01 01 00`-prefixed reports
+    ///   * `feature` — `HidD_SetFeature`
+    pub fn raw_report_exchange(&self, data: Vec<u8>, mode: &str, listen_ms: i32) -> Vec<String> {
+        let mut out = Vec::new();
+        drain(&self.dev);
+        if let Some(aux) = &self.aux {
+            drain(aux);
+        }
+
+        out.push(format!("tx: {}", crate::hex(&data)));
+        let sent = match mode {
+            "write" => self.dev.write(&data).map(|_| ()),
+            "feature" => self.dev.send_feature_report(&data).map(|_| ()),
+            _ => self.dev.send_output_report(&data),
+        };
+        match sent {
+            Ok(_) => out.push(format!("send: ok ({mode})")),
+            Err(e) => {
+                out.push(format!("send: FAILED {e}"));
+                return out;
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let budget = listen_ms.max(0) as u64;
+        let mut seen = 0usize;
+        let mut buf = [0u8; 64];
+        while start.elapsed() < Duration::from_millis(budget) && seen < 24 {
+            let elapsed = start.elapsed().as_millis();
+            match self.dev.read_timeout(&mut buf, 200) {
+                Ok(n) if n > 0 => {
+                    seen += 1;
+                    out.push(format!("cmd[+{elapsed:>4} ms] {n}B {}", crate::hex(&buf[..n.min(24)])));
+                }
+                _ => {}
+            }
+            if let Some(aux) = &self.aux {
+                match aux.read_timeout(&mut buf, 20) {
+                    Ok(n) if n > 0 => {
+                        seen += 1;
+                        out.push(format!("aux[+{elapsed:>4} ms] {n}B {}", crate::hex(&buf[..n.min(24)])));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if seen == 0 {
+            out.push("nothing received on either channel".to_string());
         }
         out
     }

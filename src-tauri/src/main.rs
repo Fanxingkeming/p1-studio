@@ -8,8 +8,8 @@ fn main() {
     //
     // `--probe` is the default branch (see `diagnostic`), listed here only so
     // naming it explicitly does the same thing as naming nothing.
-    const DIAG_FLAGS: [&str; 21] = [
-        "--probe", "--cmd", "--sleep", "--rawcmd", "--conn", "--bench", "--dump", "--ble",
+    const DIAG_FLAGS: [&str; 23] = [
+        "--probe", "--cmd", "--sleep", "--rawcmd", "--rawframe", "--rawreport", "--conn", "--bench", "--dump", "--ble",
         "--hids", "--pairloop", "--fwbin", "--rate", "--rgb", "--advanced", "--newfeatures",
         "--verify", "--check", "--commit", "--macro", "--stage", "--persist",
     ];

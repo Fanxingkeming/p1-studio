@@ -2783,6 +2783,73 @@ pub fn diagnostic(args: &[String]) {
             }
             Err(e) => line!("connect failed: {e}"),
         }
+    } else if args.iter().any(|a| a == "--rawreport") {
+        // Send raw HID bytes. `--write` uses WriteFile, `--feature` uses
+        // HidD_SetFeature; the default is the same output report every command
+        // here uses. The vendor's UsbServer_* wrappers prefix `01 01 00`.
+        let mode = if args.iter().any(|a| a == "--feature") {
+            "feature"
+        } else if args.iter().any(|a| a == "--write") {
+            "write"
+        } else {
+            "output"
+        };
+        let bytes = args
+            .iter()
+            .skip_while(|a| a.as_str() != "--rawreport")
+            .skip(1)
+            .find(|a| !a.starts_with("--"))
+            .map(|s| parse_hex_arg(&["--x".to_string(), s.clone()], "--x"))
+            .unwrap_or_default();
+        line!("--rawreport {} 字节 mode={}", bytes.len(), mode);
+        if bytes.is_empty() {
+            line!("--rawreport 需要十六进制字节");
+        } else {
+            let listen: i32 = args
+                .iter()
+                .position(|a| a == "--listen")
+                .and_then(|j| args.get(j + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1500);
+            match Link::connect() {
+                Ok(link) => {
+                    for l in link.raw_report_exchange(bytes, mode, listen) {
+                        line!("{}", l);
+                    }
+                }
+                Err(e) => line!("connect failed: {e}"),
+            }
+        }
+    } else if args.iter().any(|a| a == "--rawframe") {
+        // Send a caller-built frame: 16 bytes in (report id..payload), the
+        // checksum is filled in here. Used when a command's length byte is the
+        // thing under test and `--rawcmd` cannot express it.
+        let bytes = parse_hex_arg(args, "--rawframe");
+        line!("--rawframe {} 字节", bytes.len());
+        if bytes.len() != protocol::FRAME_SIZE - 1 {
+            line!("--rawframe 需要 16 字节（0x08 到第 15 字节），收到 {}", bytes.len());
+        } else {
+            let mut frame = [0u8; protocol::FRAME_SIZE];
+            frame[..protocol::FRAME_SIZE - 1].copy_from_slice(&bytes);
+            frame[protocol::FRAME_SIZE - 1] = protocol::checksum(&frame);
+            let listen: i32 = args
+                .iter()
+                .position(|a| a == "--listen")
+                .and_then(|j| args.get(j + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1500);
+            line!("connecting…");
+            match Link::connect() {
+                Ok(link) => {
+                    line!("connected, sending raw frame");
+                    for l in link.raw_frame_exchange(frame, listen) {
+                        line!("{}", l);
+                    }
+                    line!("raw frame done");
+                }
+                Err(e) => line!("connect failed: {e}"),
+            }
+        }
     } else if let Some(i) = args.iter().position(|a| a == "--rawcmd") {
         let code = args
             .get(i + 1)
